@@ -40,15 +40,35 @@
   </header>
   <main class="layout">
     <aside id="table-sidebar" class="sidebar">
-      <div class="sidebar-toolbar">
-        <div class="sidebar-toolbar-row"><span id="table-count" class="muted"></span><button id="new-table" class="small" disabled><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">新建表</span></button></div>
-        <div class="sidebar-toolbar-row"><input id="table-filter" type="search" placeholder="搜索表名 (Ctrl+K)" aria-label="搜索表名" title="支持英文或中文表名，Ctrl+K 快速聚焦"><div class="filter-options"><label title="精确匹配表名"><input id="exact-match" type="checkbox" aria-label="精确匹配"><span class="filter-caption-full">精确</span><span class="filter-caption-short">精确</span></label><label title="仅显示有记录的表"><input id="nonempty" type="checkbox" aria-label="仅非空表"><span class="filter-caption-full" data-i18n="sidebar.nonemptyShort">非空</span><span class="filter-caption-short" data-i18n="sidebar.nonemptyShort">非空</span></label></div></div>
+      <div class="sidebar-rail-nav" aria-label="侧栏快捷导航">
+        <button id="rail-tables-btn" type="button" class="ghost rail-icon-btn" data-flyout="tables" title="数据表" aria-label="数据表" aria-haspopup="true" aria-expanded="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg><span id="rail-tables-count" class="rail-badge">0</span></button>
+        <button id="rail-fields-btn" type="button" class="ghost rail-icon-btn" data-flyout="fields" title="显示字段" aria-label="显示字段" aria-haspopup="true" aria-expanded="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></button>
+        <button id="rail-new-table-btn" type="button" class="ghost rail-icon-btn" title="新建表 / Sheet" aria-label="新建表"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <div class="rail-spacer"></div>
+        <button id="rail-expand-btn" type="button" class="ghost rail-icon-btn" title="展开侧边栏" aria-label="展开侧边栏"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
       </div>
-      <div id="table-list" class="table-list" tabindex="0" aria-label="表索引，方向键切表，右键打开菜单"><p class="empty">正在加载…</p></div>
-      <div id="table-list-splitter" class="splitter splitter-horizontal sidebar-list-splitter" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="table-list" aria-label="调整表列表高度"></div>
-      <details class="field-tree" open><summary><span data-i18n="sidebar.showFields">显示字段</span><span class="field-summary-right"><span id="field-count" class="muted"></span><button id="field-quick-all" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.showAllLong" data-i18n-aria-label="fields.showAllLong" title="显示全部列" aria-label="显示全部列"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/></svg></button><button id="field-quick-num" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.onlyNumericLong" data-i18n-aria-label="fields.onlyNumericLong" title="仅显示主键与数值列" aria-label="仅显示主键与数值列"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="9" x2="19" y2="9"/><line x1="5" y1="15" x2="19" y2="15"/><line x1="10" y1="4" x2="8" y2="20"/><line x1="16" y1="4" x2="14" y2="20"/></svg></button><button id="field-quick-reset" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.resetLayout" data-i18n-aria-label="fields.resetLayout" title="重置列显隐与列宽" aria-label="重置列显隐与列宽"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg></button></span></summary><div class="field-filter-wrap"><input id="field-filter" type="search" placeholder="过滤字段，点击定位列…" aria-label="过滤显示字段" data-i18n-placeholder="sidebar.fieldFilter"></div><div id="field-list" tabindex="0" aria-label="字段列表，右键打开菜单"><p class="muted">—</p></div></details>
+      <div class="sidebar-full">
+        <div class="sidebar-toolbar">
+          <div class="sidebar-toolbar-row"><span id="table-count" class="muted"></span><button id="new-table" class="small" disabled><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">新建表</span></button></div>
+          <div class="sidebar-toolbar-row"><input id="table-filter" type="search" placeholder="搜索表名 (Ctrl+K)" aria-label="搜索表名" title="支持英文或中文表名，Ctrl+K 快速聚焦"><div class="filter-options"><label title="精确匹配表名"><input id="exact-match" type="checkbox" aria-label="精确匹配"><span class="filter-caption-full">精确</span><span class="filter-caption-short">精确</span></label><label title="仅显示有记录的表"><input id="nonempty" type="checkbox" aria-label="仅非空表"><span class="filter-caption-full" data-i18n="sidebar.nonemptyShort">非空</span><span class="filter-caption-short" data-i18n="sidebar.nonemptyShort">非空</span></label></div></div>
+        </div>
+        <div id="table-list" class="table-list" tabindex="0" aria-label="表索引，方向键切表，Alt+上下调整顺序，右键打开菜单"><p class="empty">正在加载…</p></div>
+        <div id="table-list-splitter" class="splitter splitter-horizontal sidebar-list-splitter" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="table-list" aria-label="调整表列表高度，双击复位"></div>
+        <div id="field-accordion" class="field-tree acc-group is-open">
+          <div class="acc-header">
+            <button id="field-accordion-toggle" type="button" class="acc-toggle" aria-expanded="true" aria-controls="field-accordion-body"><svg class="ui-icon acc-caret" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg><span data-i18n="sidebar.showFields">显示字段</span></button>
+            <span class="field-summary-right"><span id="field-count" class="muted"></span><button id="field-quick-all" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.showAllLong" data-i18n-aria-label="fields.showAllLong" title="显示全部列" aria-label="显示全部列"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/></svg></button><button id="field-quick-num" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.onlyNumericLong" data-i18n-aria-label="fields.onlyNumericLong" title="仅显示主键与数值列" aria-label="仅显示主键与数值列"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="9" x2="19" y2="9"/><line x1="5" y1="15" x2="19" y2="15"/><line x1="10" y1="4" x2="8" y2="20"/><line x1="16" y1="4" x2="14" y2="20"/></svg></button><button id="field-quick-reset" type="button" class="ghost field-mini-btn icon-pill-btn" data-i18n-title="fields.resetLayout" data-i18n-aria-label="fields.resetLayout" title="重置列显隐与列宽" aria-label="重置列显隐与列宽"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg></button></span>
+          </div>
+          <div id="field-accordion-body" class="acc-children">
+            <div class="acc-inner">
+              <div class="field-filter-wrap"><input id="field-filter" type="search" placeholder="过滤字段，点击定位列…" aria-label="过滤显示字段" data-i18n-placeholder="sidebar.fieldFilter"></div>
+              <div id="field-list" tabindex="0" aria-label="字段列表，右键打开菜单"><p class="muted">—</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </aside>
-    <div id="sidebar-splitter" class="splitter splitter-vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="table-sidebar" aria-label="调整侧边栏宽度"></div>
+    <div id="sidebar-splitter" class="splitter splitter-vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="table-sidebar" aria-label="调整侧边栏宽度，双击恢复默认" title="拖拽调整宽度，双击恢复默认"></div>
     <section class="workspace">
       <div class="context-bar"><h2 id="current-table">请选择或新建一张表</h2><span id="table-meta" class="muted">—</span></div>
       <nav class="tabs" role="tablist" aria-label="管理功能">
@@ -561,6 +581,7 @@
     </form>
   </dialog>
 
+  <div id="sidebar-flyout" class="sidebar-flyout" role="dialog" aria-label="侧栏浮出菜单" hidden></div>
   <div id="sidebar-context-menu" class="row-context-menu" role="menu" tabindex="-1" aria-label="表索引操作" hidden>
     <div class="menu-group">
       <button type="button" role="menuitem" class="menu-trigger" aria-haspopup="menu" aria-expanded="false"><span>批量勾选</span><span class="menu-arrow" aria-hidden="true">▸</span></button>

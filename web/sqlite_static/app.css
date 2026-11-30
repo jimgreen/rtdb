@@ -1313,7 +1313,7 @@ html.resizing-y, html.resizing-y * { cursor: row-resize !important; user-select:
   padding: 1px 6px;
 }
 
-/* 字段显示列表 */
+/* 字段显示列表（由下方 .field-tree.acc-group 平滑手风琴接管开合） */
 .field-tree {
   display: flex;
   flex-direction: column;
@@ -1324,17 +1324,6 @@ html.resizing-y, html.resizing-y * { cursor: row-resize !important; user-select:
   border-top: 1px solid var(--border-subtle);
   overflow: hidden;
 }
-.field-tree[open] { flex: 1 0 120px; }
-.field-tree > summary, .field-tree > .button-row { flex-shrink: 0; }
-.field-tree > summary {
-  font-size: 12px;
-  color: var(--text-secondary);
-  padding: 2px 2px 6px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.field-tree::details-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 #field-list {
   flex: 1;
   min-height: 0;
@@ -2288,8 +2277,8 @@ body[data-busy=true]::before {
 #edit-preview-grid tr { cursor: pointer; }
 
 /* 折叠状态 */
-html.sidebar-collapsed .layout { --sidebar-width: 0px; }
-html.sidebar-collapsed .sidebar { overflow: hidden; padding: 0; border-right: 0; visibility: hidden; }
+html.sidebar-collapsed .layout { --sidebar-width: 52px; }
+html.sidebar-collapsed .sidebar { overflow: hidden; padding: 0; border-right: 1px solid var(--border); visibility: visible; }
 html.query-collapsed .data-tab .query-panel { flex-basis: 0; padding: 0; border: 0; overflow: hidden; visibility: hidden; }
 html.chart-collapsed .bottom-panel { flex-basis: 0; padding: 0; border: 0; visibility: hidden; }
 
@@ -2505,7 +2494,7 @@ html.chart-collapsed .bottom-panel { flex-basis: 0; padding: 0; border: 0; visib
 
 /* 3. 便当盒网格（Bento Grid）：宽圆角卡片 + 胶囊主按钮 */
 html[data-theme="bento-grid"] .topbar { border-bottom-width: 1px; }
-html[data-theme="bento-grid"] :where(button:not(.tab):not(.table-item):not(.icon):not(.link):not(.ghost):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])) {
+html[data-theme="bento-grid"] :where(button:not(.tab):not(.table-item):not(.icon):not(.link):not(.ghost):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not(.rail-icon-btn):not(.acc-toggle):not(.flyout-item):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])) {
   border-radius: 9999px;
   padding-left: 14px;
   padding-right: 14px;
@@ -4262,12 +4251,12 @@ dialog {
   border-radius: 10px;
 }
 
-/* 使用 :where() 零特异性施加主按钮流光渐变，确保永不覆盖右键菜单/表头/列表等专用按钮 */
-:where(button:not(.secondary):not(.ghost):not(.danger):not(.danger-outline):not(.link):not(.icon):not(.tab):not(.table-item):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])) {
+/* 使用 :where() 零特异性施加主按钮流光渐变，确保永不覆盖右键菜单/表头/侧栏图标轨/手风琴/浮出菜单等专用按钮 */
+:where(button:not(.secondary):not(.ghost):not(.danger):not(.danger-outline):not(.link):not(.icon):not(.tab):not(.table-item):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not(.rail-icon-btn):not(.acc-toggle):not(.flyout-item):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])) {
   background: var(--accent-grad, var(--accent-btn));
   box-shadow: var(--glow-soft), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
-:where(button:not(.secondary):not(.ghost):not(.danger):not(.danger-outline):not(.link):not(.icon):not(.tab):not(.table-item):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])):hover:not(:disabled) {
+:where(button:not(.secondary):not(.ghost):not(.danger):not(.danger-outline):not(.link):not(.icon):not(.tab):not(.table-item):not(.topbar-icon-btn):not(.legend-toggle):not(.workspace-tree-choice):not(.menu-trigger):not(#sql-history-toggle):not(.sql-drawer-toggle):not(.current-database-file):not(.db-quick-item):not(.field-mini-btn):not(.ops-metric-link):not(.theme-picker-btn):not(.theme-picker-item):not(.theme-lang-btn):not(.rail-icon-btn):not(.acc-toggle):not(.flyout-item):not([role="menuitem"]):not([role="menuitemradio"]):not([role="option"])):hover:not(:disabled) {
   filter: brightness(1.06);
   box-shadow: var(--glow-soft), 0 0 0 1px var(--accent-ring);
 }
@@ -4449,4 +4438,387 @@ button.secondary:hover:not(:disabled) {
 .splitter:hover::after,
 .splitter.is-dragging::after {
   box-shadow: 0 0 8px var(--accent);
+}
+
+/* ==========================================================================
+   最新 web-ui-design 侧边栏 6 项高质感交互体系
+   ① 滑动指示器 · ② 52px 紧凑图标轨 · ③ 平滑手风琴 · ④ 浮出式菜单 · ⑤ 跟手调宽 · ⑥ 拖拽排序
+   ========================================================================== */
+
+/* 侧栏容器平滑宽度过渡（拖拽期间强制关闭保证 60fps 零发粘） */
+.layout {
+  transition: grid-template-columns 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+html.resizing-x .layout,
+html.resizing-x .sidebar,
+html.resizing-y .table-list {
+  transition: none !important;
+}
+.sidebar {
+  position: relative;
+  padding: 0;
+}
+.sidebar-full {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 8px 8px;
+  overflow: hidden;
+  transition: opacity 150ms ease;
+}
+.sidebar-full > :not(.table-list):not(.field-tree) {
+  flex-shrink: 0;
+}
+
+/* ② 52px 折叠图标轨 (Collapsible Rail) */
+.sidebar-rail-nav {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 6px;
+  width: 52px;
+  height: 100%;
+  flex: 1 1 0;
+}
+html.sidebar-collapsed .sidebar-rail-nav {
+  display: flex;
+}
+html.sidebar-collapsed .sidebar-full {
+  display: none;
+}
+.rail-icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0 !important;
+  border-radius: 11px;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+.rail-icon-btn .ui-icon {
+  width: 17px;
+  height: 17px;
+}
+.rail-icon-btn:hover,
+.rail-icon-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-ring), var(--glow-soft);
+}
+.rail-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-btn);
+  color: var(--accent-btn-text);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.rail-spacer {
+  flex: 1 1 0;
+}
+
+/* ① 滑动指示器 (Sliding Indicator · 纯 GPU transform 追随) */
+.table-list {
+  position: relative;
+}
+.nav-indicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 200ms cubic-bezier(0.2, 0, 0, 1),
+    height 200ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 150ms ease;
+}
+.nav-indicator.is-ready {
+  opacity: 1;
+}
+/* 指示器接管左竖条，选中项仅保留柔光胶囊底与轻内环 */
+.table-list.has-indicator .table-entry.active {
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
+}
+
+/* ③ 平滑手风琴菜单 (Accordion · grid-template-rows 0fr -> 1fr) */
+.field-tree.acc-group {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-height: 0;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+.field-tree.acc-group.is-open {
+  flex: 1 0 120px;
+}
+.acc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 2px 0 4px;
+}
+.acc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.acc-toggle:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary);
+}
+.acc-caret {
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), color 180ms ease;
+}
+.acc-group.is-open .acc-caret {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+.acc-children {
+  display: grid;
+  grid-template-rows: 0fr;
+  flex: 0 0 auto;
+  min-height: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+.acc-group.is-open > .acc-children {
+  grid-template-rows: 1fr;
+  flex: 1 1 0;
+}
+.acc-inner {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ④ 浮出式菜单 (Flyout Popover · fixed 防裁切 + 琉璃表面) */
+.sidebar-flyout {
+  position: fixed;
+  z-index: 68;
+  width: min(88vw, 276px);
+  max-height: min(76vh, 520px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-lg);
+  color: var(--text-primary);
+}
+.sidebar-flyout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.sidebar-flyout-search {
+  width: 100%;
+  height: 28px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.sidebar-flyout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+  max-height: 390px;
+  padding-right: 2px;
+}
+.flyout-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.flyout-item:hover {
+  background: var(--bg-hover) !important;
+}
+.flyout-item.is-active {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent-ring);
+  color: var(--accent);
+  font-weight: 600;
+}
+.flyout-field-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.flyout-field-row:hover {
+  background: var(--bg-hover);
+}
+
+/* ⑤ 拖拽调宽满高流光轨道 (Resizable Sidebar) */
+.splitter-vertical {
+  width: 6px;
+  min-width: 6px;
+}
+.splitter-vertical::after {
+  top: 0;
+  bottom: 0;
+  height: auto;
+  width: 2px;
+  left: 2px;
+  transform: none;
+  border-radius: 0;
+  background: transparent;
+  opacity: 1;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.splitter-vertical:hover::after,
+.splitter-vertical.is-dragging::after,
+.splitter-vertical:focus-visible::after {
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+.splitter-vertical:hover,
+.splitter-vertical.is-dragging {
+  background: transparent;
+}
+
+/* ⑥ 拖拽排序 (Drag-to-Reorder · 显式句柄 + 2px 带圆点插入线) */
+.table-entry {
+  position: relative;
+}
+.table-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 20px;
+  flex: 0 0 14px;
+  color: var(--text-muted);
+  opacity: 0;
+  cursor: grab;
+  border-radius: 4px;
+  transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+.table-entry:hover .table-drag-handle,
+.table-entry:focus-within .table-drag-handle,
+.table-entry.is-dragging .table-drag-handle {
+  opacity: 0.72;
+}
+.table-drag-handle:hover {
+  opacity: 1 !important;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.table-drag-handle:active {
+  cursor: grabbing;
+}
+.table-drag-handle svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+}
+.table-entry.is-dragging {
+  opacity: 0.42;
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+.table-entry.drop-before::before,
+.table-entry.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  box-shadow: 0 0 8px var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+.table-entry.drop-before::before { top: -1px; }
+.table-entry.drop-after::after { bottom: -1px; }
+.table-entry.drop-before::after,
+.table-entry.drop-after::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  pointer-events: none;
+  z-index: 6;
+}
+.table-entry.drop-before::after { top: -3px; }
+.table-entry.drop-after::before { bottom: -3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .layout,
+  .nav-indicator,
+  .acc-children,
+  .acc-caret,
+  .rail-icon-btn {
+    transition: none !important;
+  }
 }

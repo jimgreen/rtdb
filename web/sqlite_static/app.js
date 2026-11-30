@@ -383,10 +383,10 @@ function saveChartSettings() {
 loadChartSettings();
 el("chart-mode").value = state.chartMode;
 
-function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, collapseThreshold, cssVariable, collapsedClass, direction = 1 }) {
+function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, collapseThreshold, collapsedSize = 0, cssVariable, collapsedClass, direction = 1 }) {
   const splitter = el(id), panel = el(panelId), root = document.documentElement;
   const storageKey = `rtdb.layout.${id}`;
-  let value = defaultSize, drag = null;
+  let value = defaultSize, drag = null, lastExpanded = defaultSize;
   try {
     const saved = localStorage.getItem(storageKey);
     if (saved !== null && saved.trim() !== "" && Number.isFinite(Number(saved)) && Number(saved) >= 0) value = Number(saved);
@@ -396,29 +396,37 @@ function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, colla
     return { min, max: Math.max(min, maximum()) };
   };
   const save = () => { try { localStorage.setItem(storageKey, String(value)); } catch { /* Optional persistence. */ } };
+  const notifyResize = () => { requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); };
   const apply = (next) => {
     const { min, max } = bounds();
-    value = next <= collapseThreshold ? 0 : Math.round(Math.max(min, Math.min(max, next)));
+    const collapsed = next <= collapseThreshold;
+    value = collapsed ? collapsedSize : Math.round(Math.max(min, Math.min(max, next)));
+    if (!collapsed && value >= min) lastExpanded = value;
     if (value === 0 && panel.contains(document.activeElement)) splitter.focus({ preventScroll: true });
     root.style.setProperty(cssVariable, `${value}px`);
-    root.classList.toggle(collapsedClass, value === 0);
+    root.classList.toggle(collapsedClass, collapsed);
     if (typeof syncLayoutToggleButtons === "function") syncLayoutToggleButtons();
     panel.inert = value === 0;
-    splitter.setAttribute("aria-valuemin", "0");
+    splitter.setAttribute("aria-valuemin", String(collapsedSize));
     splitter.setAttribute("aria-valuemax", String(Math.round(max)));
     splitter.setAttribute("aria-valuenow", String(value));
-    splitter.setAttribute("aria-valuetext", value === 0 ? "已收起，向外拖拽展开" : `${value} 像素`);
+    splitter.setAttribute("aria-valuetext", collapsed ? "已收起，向外拖拽或双击展开" : `${value} 像素`);
   };
   const position = (event) => direction * (axis === "x" ? event.clientX : event.clientY);
   const finish = (commit) => {
     if (!drag) return;
     const previous = drag;
     drag = null;
-    if (commit) save(); else apply(previous.initial);
+    if (commit) { save(); notifyResize(); } else apply(previous.initial);
     splitter.classList.remove("is-dragging");
     root.classList.remove(`resizing-${axis}`);
     if (splitter.hasPointerCapture(previous.pointerId)) splitter.releasePointerCapture(previous.pointerId);
   };
+  splitter.addEventListener("dblclick", () => {
+    apply(defaultSize);
+    save();
+    notifyResize();
+  });
   splitter.addEventListener("pointerdown", (event) => {
     if (drag || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
@@ -446,18 +454,23 @@ function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, colla
     if (![decrease, increase, "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const { min, max } = bounds(), step = axis === "x" ? 16 : 8;
-    if (event.key === "Home") apply(0);
+    if (event.key === "Home") apply(collapsedSize);
     else if (event.key === "End") apply(max);
-    else if (event.key === decrease) apply(value <= min ? 0 : Math.max(min, value - step));
-    else apply(value === 0 ? min : value + step);
+    else if (event.key === decrease) apply(value <= min ? collapsedSize : Math.max(min, value - step));
+    else apply(value <= collapsedSize ? min : value + step);
     save();
+    notifyResize();
   });
   apply(value);
   const observer = new ResizeObserver(() => {
     if (splitter.getClientRects().length && !drag) apply(value);
   });
   observer.observe(splitter.parentElement);
-  return { toggle: () => { apply(value ? 0 : defaultSize); save(); }, expand: () => { apply(value || defaultSize); save(); } };
+  return {
+    toggle: () => { apply(value > collapsedSize ? collapsedSize : (lastExpanded || defaultSize)); save(); notifyResize(); },
+    expand: () => { apply(value > collapsedSize ? value : (lastExpanded || defaultSize)); save(); notifyResize(); },
+    reset: () => { apply(defaultSize); save(); notifyResize(); }
+  };
 }
 
 function node(tag, text, className) {
@@ -1582,18 +1595,169 @@ function bottomTab(name) {
     window.rtdbSampleTrends.setChartVisible(name === "sample" && !collapsed);
   }
 }
+const TABLE_ORDER_STORAGE_KEY = "rtdb.sidebar.tableOrder.v1";
+const tableOrderStore = {
+  scopeKey() {
+    const db = state.efileSession ? `efile:${state.efileSession.filename}` : (state.database || "");
+    return `${workspacePath || "root"}::${db}`;
+  },
+  load() {
+    try {
+      const all = JSON.parse(localStorage.getItem(TABLE_ORDER_STORAGE_KEY) || "{}");
+      const list = all[this.scopeKey()];
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  },
+  save(names) {
+    try {
+      const all = JSON.parse(localStorage.getItem(TABLE_ORDER_STORAGE_KEY) || "{}");
+      all[this.scopeKey()] = names;
+      localStorage.setItem(TABLE_ORDER_STORAGE_KEY, JSON.stringify(all));
+    } catch { /* 忽略本地存储异常 */ }
+  },
+  sortTables(list) {
+    const saved = this.load();
+    if (!saved.length) return list;
+    const rank = new Map(saved.map((name, idx) => [name, idx]));
+    return [...list].sort((a, b) => {
+      const ra = rank.has(a.name) ? rank.get(a.name) : 1e9;
+      const rb = rank.has(b.name) ? rank.get(b.name) : 1e9;
+      return ra - rb;
+    });
+  },
+  reorder(fromName, targetName, placeAfter) {
+    if (!fromName || !targetName || fromName === targetName) return false;
+    const names = this.sortTables(state.tables).map((item) => item.name);
+    const fromIdx = names.indexOf(fromName);
+    if (fromIdx < 0) return false;
+    names.splice(fromIdx, 1);
+    let toIdx = names.indexOf(targetName);
+    if (toIdx < 0) return false;
+    if (placeAfter) toIdx += 1;
+    names.splice(toIdx, 0, fromName);
+    this.save(names);
+    return true;
+  },
+  moveStep(name, delta) {
+    const names = this.sortTables(state.tables).map((item) => item.name);
+    const idx = names.indexOf(name);
+    const next = idx + delta;
+    if (idx < 0 || next < 0 || next >= names.length) return false;
+    const [moved] = names.splice(idx, 1);
+    names.splice(next, 0, moved);
+    this.save(names);
+    return true;
+  }
+};
+
+/* ① 侧栏表列表滑动指示器 (Sliding Indicator · GPU transform) */
+const sidebarIndicator = {
+  el: null,
+  ready: false,
+  observer: null,
+  ensure(listEl) {
+    if (!listEl) return null;
+    listEl.classList.add("has-indicator");
+    if (!this.el || this.el.parentElement !== listEl) {
+      this.el = node("div", null, "nav-indicator");
+      this.el.setAttribute("aria-hidden", "true");
+      listEl.prepend(this.el);
+    }
+    if (!this.observer && typeof ResizeObserver !== "undefined") {
+      this.observer = new ResizeObserver(() => this.sync(true));
+      this.observer.observe(listEl);
+    }
+    return this.el;
+  },
+  sync(instant = false) {
+    const listEl = el("table-list");
+    if (!listEl) return;
+    const ind = this.ensure(listEl);
+    const activeEl = listEl.querySelector(".table-entry.active");
+    if (!ind || !activeEl) {
+      if (ind) ind.style.opacity = "0";
+      return;
+    }
+    const listRect = listEl.getBoundingClientRect();
+    const itemRect = activeEl.getBoundingClientRect();
+    if (!itemRect.height) return;
+    const y = itemRect.top - listRect.top + listEl.scrollTop;
+    const noAnim = instant || !this.ready;
+    if (noAnim) ind.style.transition = "none";
+    ind.style.transform = `translate3d(0, ${Math.round(y)}px, 0)`;
+    ind.style.height = `${Math.round(itemRect.height)}px`;
+    ind.style.opacity = "1";
+    ind.classList.add("is-ready");
+    if (noAnim) {
+      ind.getBoundingClientRect();
+      ind.style.transition = "";
+      this.ready = true;
+    }
+  }
+};
+
+let draggingTableName = null;
+function clearTableDropHints(container) {
+  container?.querySelectorAll(".table-entry.drop-before, .table-entry.drop-after, .table-entry.is-dragging")
+    .forEach((row) => row.classList.remove("drop-before", "drop-after", "is-dragging"));
+}
+
 function filteredTables() {
   const query = el("table-filter").value.trim().toLowerCase();
-  return state.tables.filter((item) => (!el("nonempty").checked || item.row_count > 0) &&
+  const ordered = tableOrderStore.sortTables(state.tables);
+  return ordered.filter((item) => (!el("nonempty").checked || item.row_count > 0) &&
     [item.name, chineseName(item.definition?.head || { eng_name: item.name, chn_name: "" })].some((name) => el("exact-match").checked ? !query || name.toLowerCase() === query : name.toLowerCase().includes(query)));
 }
 function renderTables() {
   const target = el("table-list"); target.replaceChildren(); const visible = filteredTables();
   el("table-count").textContent = `${visible.length} / ${state.tables.length} 表`;
+  const railCount = el("rail-tables-count");
+  if (railCount) railCount.textContent = String(state.tables.length);
+  const railNewBtn = el("rail-new-table-btn");
+  if (railNewBtn) railNewBtn.disabled = !state.database || isReadOnlyDatabase();
   if (!visible.length) target.append(node("p", !state.database ? "请先选择或新建数据库" : state.tables.length ? "没有匹配的表" : "当前数据库为空，点击“新建表”开始", "empty"));
   for (const item of visible) {
     const unavailable = item.orphan || item.selectable === false;
     const entry = node("div", null, `table-entry${item.name === state.table ? " active" : ""}${unavailable ? " orphan" : ""}`);
+    entry.dataset.tableName = item.name;
+    const handle = node("span", null, "table-drag-handle");
+    handle.title = "拖拽调整表顺序（或 Alt+↑/↓）";
+    handle.setAttribute("aria-hidden", "true");
+    handle.innerHTML = '<svg viewBox="0 0 12 16"><circle cx="4" cy="3.5" r="1.15"/><circle cx="8" cy="3.5" r="1.15"/><circle cx="4" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="4" cy="12.5" r="1.15"/><circle cx="8" cy="12.5" r="1.15"/></svg>';
+    handle.onpointerdown = () => { entry.draggable = true; };
+    entry.addEventListener("dragstart", (event) => {
+      if (!entry.draggable) { event.preventDefault(); return; }
+      draggingTableName = item.name;
+      entry.classList.add("is-dragging");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", item.name);
+    });
+    entry.addEventListener("dragover", (event) => {
+      if (!draggingTableName || draggingTableName === item.name) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      const rect = entry.getBoundingClientRect();
+      const after = (event.clientY - rect.top) > rect.height / 2;
+      target.querySelectorAll(".table-entry.drop-before, .table-entry.drop-after").forEach((n) => {
+        if (n !== entry) n.classList.remove("drop-before", "drop-after");
+      });
+      entry.classList.toggle("drop-before", !after);
+      entry.classList.toggle("drop-after", after);
+    });
+    entry.addEventListener("drop", (event) => {
+      if (!draggingTableName || draggingTableName === item.name) return;
+      event.preventDefault();
+      const after = entry.classList.contains("drop-after");
+      const moved = draggingTableName;
+      draggingTableName = null;
+      clearTableDropHints(target);
+      if (tableOrderStore.reorder(moved, item.name, after)) renderTables();
+    });
+    entry.addEventListener("dragend", () => {
+      entry.draggable = false;
+      draggingTableName = null;
+      clearTableDropHints(target);
+    });
     const checkbox = node("input"); checkbox.type = "checkbox"; checkbox.checked = state.checkedTables.has(item.name); checkbox.disabled = unavailable;
     checkbox.setAttribute("aria-label", `选择表 ${item.name}`);
     checkbox.onchange = () => checkbox.checked ? state.checkedTables.add(item.name) : state.checkedTables.delete(item.name);
@@ -1607,8 +1771,13 @@ function renderTables() {
       "table-name-eng"
     );
     button.append(label, node("span", item.error ? "异常" : item.row_count == null ? "—" : item.row_count.toLocaleString(), "count"));
-    button.title = item.error || item.name; entry.append(checkbox, button); target.append(entry);
+    button.title = item.error || item.name;
+    entry.append(handle, checkbox, button);
+    target.append(entry);
   }
+  sidebarIndicator.ensure(target);
+  requestAnimationFrame(() => sidebarIndicator.sync(false));
+  if (typeof sidebarFlyout !== "undefined" && sidebarFlyout.isOpen()) sidebarFlyout.refresh();
 }
 async function refreshTables() {
   state.databases = (await request("databases")).databases;
@@ -2472,6 +2641,9 @@ function renderFields() {
     target.append(item);
   }
   updateFieldCount();
+  if (typeof sidebarFlyout !== "undefined" && sidebarFlyout.isOpen() && sidebarFlyout.mode === "fields") {
+    sidebarFlyout.refresh();
+  }
 }
 function updateFieldCount() { el("field-count").textContent = `${state.fields.size} / ${state.resultColumns.length}`; }
 const defaultSql = () => state.table ? `SELECT * FROM "${state.table}"` : "";
@@ -5960,14 +6132,198 @@ const chartLayout = setupSplitter({ id: "chart-splitter", panelId: "bottom-panel
 setupSplitter({ id: "table-list-splitter", panelId: "table-list", axis: "y", defaultSize: 180,
   minimum: () => 72, maximum: () => Math.max(120, el("table-sidebar").clientHeight - 250),
   collapseThreshold: 44, cssVariable: "--table-list-height", collapsedClass: "table-list-collapsed" });
-const sidebarLayout = setupSplitter({ id: "sidebar-splitter", panelId: "table-sidebar", axis: "x", defaultSize: window.innerWidth <= 720 ? 0 : 204,
+const sidebarLayout = setupSplitter({ id: "sidebar-splitter", panelId: "table-sidebar", axis: "x", defaultSize: window.innerWidth <= 720 ? 52 : 204,
   minimum: () => 156, maximum: () => Math.min(480, document.querySelector(".layout").clientWidth - 320),
-  collapseThreshold: 56, cssVariable: "--sidebar-width", collapsedClass: "sidebar-collapsed" });
+  collapseThreshold: 88, collapsedSize: 52, cssVariable: "--sidebar-width", collapsedClass: "sidebar-collapsed" });
 setupSplitter({ id: "query-splitter", panelId: "query-panel", axis: "y", defaultSize: 48,
   minimum: () => 44, maximum: () => 52,
   collapseThreshold: 16, cssVariable: "--query-height", collapsedClass: "query-collapsed" });
+
+/* ③ 平滑手风琴菜单（显示字段区块） */
+const FIELD_ACCORDION_KEY = "rtdb.sidebar.fieldAccordion.v1";
+const fieldAccordion = {
+  init() {
+    const group = el("field-accordion"), btn = el("field-accordion-toggle");
+    if (!group || !btn) return;
+    let open = true;
+    try {
+      const saved = localStorage.getItem(FIELD_ACCORDION_KEY);
+      if (saved === "0") open = false;
+    } catch { /* 忽略存储异常 */ }
+    const setOpen = (next, persist = true) => {
+      group.classList.toggle("is-open", next);
+      btn.setAttribute("aria-expanded", String(next));
+      if (persist) { try { localStorage.setItem(FIELD_ACCORDION_KEY, next ? "1" : "0"); } catch { /* 忽略 */ } }
+    };
+    setOpen(open, false);
+    btn.onclick = () => setOpen(!group.classList.contains("is-open"));
+  }
+};
+fieldAccordion.init();
+
+/* ④ 折叠图标轨浮出式菜单 (Flyout Popover · 防裁切 + 150ms 延迟关闭容错) */
+const sidebarFlyout = {
+  mode: null,
+  trigger: null,
+  closeTimer: null,
+  searchQuery: "",
+  isOpen() { return Boolean(el("sidebar-flyout") && !el("sidebar-flyout").hidden); },
+  cancelClose() { if (this.closeTimer) { clearTimeout(this.closeTimer); this.closeTimer = null; } },
+  scheduleClose(delay = 150) {
+    this.cancelClose();
+    this.closeTimer = setTimeout(() => this.close(), delay);
+  },
+  close() {
+    this.cancelClose();
+    const box = el("sidebar-flyout");
+    if (box) box.hidden = true;
+    document.querySelectorAll(".rail-icon-btn[data-flyout]").forEach((btn) => {
+      btn.classList.remove("is-active");
+      btn.setAttribute("aria-expanded", "false");
+    });
+    this.mode = null;
+    this.trigger = null;
+  },
+  position(triggerEl) {
+    const box = el("sidebar-flyout");
+    if (!box || !triggerEl) return;
+    const r = triggerEl.getBoundingClientRect();
+    box.hidden = false;
+    const bh = box.offsetHeight || 280;
+    const bw = box.offsetWidth || 276;
+    const top = Math.min(window.innerHeight - bh - 8, Math.max(48, r.top));
+    const left = Math.min(window.innerWidth - bw - 8, r.right + 6);
+    box.style.top = `${Math.round(top)}px`;
+    box.style.left = `${Math.round(left)}px`;
+  },
+  render() {
+    const box = el("sidebar-flyout");
+    if (!box || !this.mode) return;
+    box.replaceChildren();
+    const head = node("div", null, "sidebar-flyout-head");
+    head.append(
+      node("span", this.mode === "tables" ? `数据表 (${state.tables.length})` : `显示字段 (${state.fields.size} / ${state.resultColumns.length})`),
+      action("×", () => this.close(), "icon")
+    );
+    const search = node("input", null, "sidebar-flyout-search");
+    search.type = "search";
+    search.value = this.searchQuery;
+    search.placeholder = this.mode === "tables" ? "搜索表名…" : "过滤字段…";
+    search.oninput = () => { this.searchQuery = search.value; this.renderList(listEl); };
+    const listEl = node("div", null, "sidebar-flyout-list");
+    this.renderList(listEl);
+    box.append(head, search, listEl);
+  },
+  renderList(listEl) {
+    listEl.replaceChildren();
+    const q = this.searchQuery.trim().toLowerCase();
+    if (this.mode === "tables") {
+      const items = tableOrderStore.sortTables(state.tables).filter((item) => {
+        if (!q) return true;
+        return item.name.toLowerCase().includes(q) || chineseName(item.definition?.head || { eng_name: item.name }).toLowerCase().includes(q);
+      });
+      if (!items.length) { listEl.append(node("p", "无匹配表", "muted")); return; }
+      for (const item of items) {
+        const unavailable = item.orphan || item.selectable === false;
+        const btn = node("button", null, `flyout-item${item.name === state.table ? " is-active" : ""}`);
+        btn.type = "button";
+        btn.disabled = unavailable;
+        const stack = buildBilingualNameStack(item.definition?.head?.chn_name, item.name, "table-name", "table-name-chn", "table-name-eng");
+        btn.append(stack, node("span", item.error ? "异常" : item.row_count == null ? "—" : item.row_count.toLocaleString(), "count"));
+        btn.onclick = () => {
+          this.close();
+          if (item.name === state.table) return;
+          run(async () => { if (await discardSchema() && await discardCellEdits()) await selectTable(item.name); });
+        };
+        listEl.append(btn);
+      }
+      return;
+    }
+    const cols = state.resultColumns.filter((col) => {
+      if (!q) return true;
+      return col.eng_name.toLowerCase().includes(q) || chineseName(col).toLowerCase().includes(q);
+    });
+    if (!cols.length) { listEl.append(node("p", "无匹配字段", "muted")); return; }
+    for (const col of cols) {
+      const row = node("div", null, "flyout-field-row");
+      const cb = node("input");
+      cb.type = "checkbox";
+      cb.checked = state.fields.has(col.eng_name);
+      cb.disabled = Boolean(col.primary_key);
+      cb.onchange = () => {
+        if (cb.checked) state.fields.add(col.eng_name); else state.fields.delete(col.eng_name);
+        saveTableVisibleFields(); renderGrid(); renderFields();
+      };
+      const stack = buildBilingualNameStack(col.chn_name, col.eng_name, "field-name", "field-name-chn", "field-name-eng");
+      row.onclick = (event) => {
+        if (event.target === cb) return;
+        scrollToGridColumn(col.eng_name);
+        this.close();
+      };
+      row.append(cb, stack, node("small", displayColumnType(col), "field-type"));
+      listEl.append(row);
+    }
+  },
+  open(mode, triggerEl) {
+    this.cancelClose();
+    if (!document.documentElement.classList.contains("sidebar-collapsed")) return;
+    if (this.mode !== mode) this.searchQuery = "";
+    this.mode = mode;
+    this.trigger = triggerEl;
+    document.querySelectorAll(".rail-icon-btn[data-flyout]").forEach((btn) => {
+      const active = btn === triggerEl;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-expanded", String(active));
+    });
+    this.render();
+    this.position(triggerEl);
+  },
+  refresh() {
+    if (!this.isOpen() || !this.trigger) return;
+    this.render();
+    this.position(this.trigger);
+  },
+  init() {
+    const box = el("sidebar-flyout");
+    if (!box) return;
+    box.addEventListener("mouseenter", () => this.cancelClose());
+    box.addEventListener("mouseleave", () => this.scheduleClose(160));
+    document.querySelectorAll(".rail-icon-btn[data-flyout]").forEach((btn) => {
+      const mode = btn.dataset.flyout;
+      btn.addEventListener("mouseenter", () => this.open(mode, btn));
+      btn.addEventListener("mouseleave", () => this.scheduleClose(160));
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (this.isOpen() && this.mode === mode) this.close();
+        else this.open(mode, btn);
+      });
+    });
+    el("rail-new-table-btn")?.addEventListener("click", () => {
+      this.close();
+      el("new-table")?.click();
+    });
+    el("rail-expand-btn")?.addEventListener("click", () => {
+      this.close();
+      sidebarLayout.expand();
+      syncLayoutToggleButtons();
+    });
+    document.addEventListener("click", (event) => {
+      if (this.isOpen() && !event.target.closest("#sidebar-flyout") && !event.target.closest(".rail-icon-btn[data-flyout]")) {
+        this.close();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.isOpen()) {
+        event.preventDefault();
+        this.close();
+      }
+    });
+  }
+};
+sidebarFlyout.init();
+
 syncLayoutToggleButtons();
-if (el("toggle-sidebar")) el("toggle-sidebar").onclick = () => { sidebarLayout.toggle(); syncLayoutToggleButtons(); };
+if (el("toggle-sidebar")) el("toggle-sidebar").onclick = () => { sidebarFlyout.close(); sidebarLayout.toggle(); syncLayoutToggleButtons(); };
 if (el("toggle-bottom")) el("toggle-bottom").onclick = () => {
   chartLayout.toggle();
   syncLayoutToggleButtons();
@@ -6269,6 +6625,12 @@ if (el("schema-preview-btn")) el("schema-preview-btn").onclick = () => run(() =>
 if (el("schema-field-filter")) el("schema-field-filter").oninput = filterSchemaFieldRows;
 el("table-list").addEventListener("keydown", (event) => {
   if (!["ArrowDown", "ArrowUp"].includes(event.key) || state.busy) return;
+  if (event.altKey && state.table) {
+    event.preventDefault();
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    if (tableOrderStore.moveStep(state.table, delta)) renderTables();
+    return;
+  }
   const selectable = filteredTables().filter((item) => !item.orphan && item.selectable !== false);
   if (!selectable.length) return;
   event.preventDefault();

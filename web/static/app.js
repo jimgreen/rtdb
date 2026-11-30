@@ -91,6 +91,118 @@ function updateOrderByHidden() {
   if ($("order-by")) $("order-by").value = field ? `${field} ${dir}` : "";
 }
 
+/** ① 左侧数据表滑动指示器（GPU transform 追随 + 首次无过渡 + ResizeObserver 校准） */
+const tableIndicator = {
+  el: null,
+  ready: false,
+  observer: null,
+  ensure(container) {
+    if (!container) return null;
+    if (!this.el) {
+      this.el = document.createElement("span");
+      this.el.className = "nav-indicator";
+      this.el.setAttribute("aria-hidden", "true");
+    }
+    if (this.el.parentElement !== container) {
+      container.prepend(this.el);
+      container.classList.add("has-indicator");
+    }
+    if (!this.observer && typeof ResizeObserver !== "undefined") {
+      this.observer = new ResizeObserver(() => this.sync(true));
+      this.observer.observe(container);
+    }
+    return this.el;
+  },
+  sync(instant = false) {
+    const container = $("table-list");
+    const bar = this.ensure(container);
+    if (!bar) return;
+    const active = container.querySelector(".table-item.active");
+    if (!active) {
+      bar.classList.remove("is-ready");
+      return;
+    }
+    const y = Math.round(active.offsetTop + 4);
+    const h = Math.max(16, Math.round(active.offsetHeight - 8));
+    if (instant || !this.ready) {
+      bar.style.transition = "none";
+      bar.style.height = `${h}px`;
+      bar.style.transform = `translate3d(0, ${y}px, 0)`;
+      bar.classList.add("is-ready");
+      void bar.offsetHeight;
+      bar.style.transition = "";
+      this.ready = true;
+    } else {
+      bar.style.height = `${h}px`;
+      bar.style.transform = `translate3d(0, ${y}px, 0)`;
+      bar.classList.add("is-ready");
+    }
+  }
+};
+
+/** ⑤ 左侧数据表栏拖拽调宽（Pointer Events + localStorage 持久化 + 双击恢复默认） */
+function initSidebarResizer() {
+  const resizer = $("sidebar-resizer");
+  const layout = document.querySelector(".layout");
+  if (!resizer || !layout) return;
+  const STORAGE_KEY = "rtdb.lite.sidebarWidth.v1";
+  const DEFAULT_W = 248;
+  const MIN_W = 170;
+  const MAX_W = 380;
+  const clamp = (val) => Math.max(MIN_W, Math.min(MAX_W, Math.round(val)));
+  const applyWidth = (w, persist = true) => {
+    const next = clamp(w);
+    layout.style.setProperty("--sidebar-w", `${next}px`);
+    if (persist) {
+      try { localStorage.setItem(STORAGE_KEY, String(next)); } catch { /* 忽略存储异常 */ }
+    }
+    tableIndicator.sync(true);
+  };
+  try {
+    const saved = Number(localStorage.getItem(STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_W) applyWidth(saved, false);
+  } catch { /* 忽略存储异常 */ }
+
+  let startX = 0;
+  let startW = DEFAULT_W;
+  let dragging = false;
+  resizer.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const panel = layout.querySelector(".tables-panel");
+    startX = event.clientX;
+    startW = panel ? panel.getBoundingClientRect().width : DEFAULT_W;
+    dragging = true;
+    resizer.classList.add("is-dragging");
+    document.body.classList.add("is-resizing-col");
+    resizer.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    applyWidth(startW + (event.clientX - startX), false);
+  });
+  const endDrag = (event) => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing-col");
+    resizer.releasePointerCapture?.(event.pointerId);
+    const panel = layout.querySelector(".tables-panel");
+    if (panel) applyWidth(panel.getBoundingClientRect().width, true);
+  };
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", () => applyWidth(DEFAULT_W, true));
+  resizer.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home") return;
+    event.preventDefault();
+    const panel = layout.querySelector(".tables-panel");
+    const cur = panel ? panel.getBoundingClientRect().width : DEFAULT_W;
+    if (event.key === "Home") applyWidth(DEFAULT_W, true);
+    else applyWidth(cur + (event.key === "ArrowRight" ? 16 : -16), true);
+  });
+}
+
 function renderTableList() {
   const list = $("table-list");
   list.replaceChildren();
@@ -101,6 +213,7 @@ function renderTableList() {
     empty.className = "muted empty";
     empty.textContent = t(state.tables.length ? "grid.emptyRows" : "grid.noTables");
     list.append(empty);
+    tableIndicator.sync(true);
     return;
   }
   for (const item of visible) {
@@ -116,6 +229,8 @@ function renderTableList() {
     button.onclick = () => selectTable(item.name);
     list.append(button);
   }
+  tableIndicator.ensure(list);
+  requestAnimationFrame(() => tableIndicator.sync(false));
 }
 
 async function refreshTableCounts() {
@@ -160,6 +275,7 @@ async function loadTablesOnlyActive() {
   for (const button of list.querySelectorAll("button")) {
     button.classList.toggle("active", button.querySelector("span")?.textContent === state.table);
   }
+  tableIndicator.sync(false);
 }
 
 function updateSummary() {
@@ -335,6 +451,7 @@ $("new-table").onclick = () => {
   syncOrderControls([]);
   updateSummary();
   $("schema-editor").value = JSON.stringify({ head: { chn_name: "", eng_name: "" }, columns: [] }, null, 2);
+  loadTablesOnlyActive();
   renderGrid();
 };
 $("save-schema").onclick = async () => {
@@ -462,4 +579,5 @@ for (const ev of ["fullscreenchange", "webkitfullscreenchange"]) {
 }
 i18n.onChange(() => pageFullscreen.sync());
 pageFullscreen.sync();
+initSidebarResizer();
 loadTables().catch((error) => notice(error.message, true));
