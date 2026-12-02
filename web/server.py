@@ -27,6 +27,7 @@ if __package__ in (None, ""):
 from core import FileMappedDatabase, SchemaError, TableDefinition
 from core.file_mapped_db import StorageError
 from web.errors import APIError
+from web.manual_docs import serve_manual_response
 
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
@@ -332,6 +333,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
+                return
+            if path in ("/manual", "/docs/manual", "/manual.html"):
+                serve_manual_response(self, fmt="html", download=False)
+                return
+            if path in ("/manual/download", "/docs/manual/download"):
+                fmt = query.get("format", ["html"])[0]
+                serve_manual_response(self, fmt=fmt, download=True)
+                return
+            if path == "/manual.pdf":
+                serve_manual_response(self, fmt="pdf", download=False)
                 return
             if path == "/api/health":
                 self._send_json(200, {"ok": True, "service": "rtdb"})

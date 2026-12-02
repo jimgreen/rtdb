@@ -1,0 +1,1426 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RTDB 实时数据库与 Web 管理终端 — 软件说明书</title>
+  <style>
+    :root {
+      --bg-page: #f5f7fb;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f1f5fb;
+      --bg-code: #0f172a;
+      --text-primary: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: #dbe3f0;
+      --border-strong: #c4d1e6;
+      --accent: #3b6ef0;
+      --accent-soft: rgba(59, 110, 240, 0.10);
+      --accent-grad: linear-gradient(135deg, #3b6ef0 0%, #6355eb 100%);
+      --success: #0f9d6b;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --font-sans: "Inter", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font: 14px/1.72 var(--font-sans);
+      color: var(--text-primary);
+      background:
+        radial-gradient(ellipse 65% 40% at 10% -5%, rgba(99, 179, 255, 0.16), transparent 65%),
+        radial-gradient(ellipse 55% 40% at 92% 0%, rgba(167, 139, 250, 0.13), transparent 65%),
+        var(--bg-page);
+    }
+
+    /* 顶部工具栏（打印与 PDF 导出自动隐藏） */
+    .doc-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 20px;
+      background: rgba(255, 255, 255, 0.94);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .doc-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .doc-logo {
+      width: 30px;
+      height: 30px;
+      flex: 0 0 30px;
+      border-radius: 9px;
+      background: var(--accent-grad);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 12px rgba(59, 110, 240, 0.25);
+    }
+    .doc-logo svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.9; }
+    .doc-brand-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .doc-brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-left: 6px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .doc-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .doc-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 550;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+    .doc-btn:hover {
+      background: var(--bg-subtle);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .doc-btn.primary {
+      background: var(--accent-grad);
+      border-color: transparent;
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(59, 110, 240, 0.24);
+    }
+    .doc-btn.primary:hover { color: #fff; filter: brightness(1.06); }
+    .doc-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* 主体两栏 */
+    .doc-shell {
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 20px;
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 18px 20px 48px;
+      align-items: start;
+    }
+
+    /* 左侧目录 */
+    .doc-toc {
+      position: sticky;
+      top: 58px;
+      max-height: calc(100vh - 76px);
+      overflow-y: auto;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .doc-toc-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      padding: 0 6px 8px;
+      margin-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .doc-toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .doc-toc a {
+      display: block;
+      padding: 5px 8px;
+      border-radius: 7px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 12.4px;
+      line-height: 1.4;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .doc-toc a:hover,
+    .doc-toc a.is-active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .doc-toc a.toc-sub {
+      padding-left: 20px;
+      font-size: 11.8px;
+      color: var(--text-muted);
+    }
+
+    /* 正文区域 */
+    .doc-main {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 30px 36px 40px;
+      box-shadow: var(--shadow-md);
+      min-width: 0;
+    }
+
+    /* 文档头 */
+    .doc-hero {
+      padding-bottom: 18px;
+      margin-bottom: 24px;
+      border-bottom: 2px solid var(--border);
+    }
+    .doc-hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    .doc-hero h1 {
+      margin: 0 0 8px;
+      font-size: 25px;
+      line-height: 1.28;
+      letter-spacing: -0.015em;
+    }
+    .doc-hero-desc {
+      margin: 0 0 14px;
+      color: var(--text-secondary);
+      font-size: 14px;
+    }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      padding: 9px 12px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 12.2px;
+      color: var(--text-secondary);
+    }
+    .meta-strip strong { color: var(--text-primary); font-weight: 650; }
+
+    /* 章节 */
+    section.chapter {
+      margin-top: 30px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      scroll-margin-top: 64px;
+    }
+    section.chapter:first-of-type {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: 0;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 18.5px;
+      line-height: 1.35;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    h2 .sec-no {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 28px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    h3 {
+      margin: 18px 0 8px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+      scroll-margin-top: 64px;
+    }
+    p { margin: 0 0 10px; color: var(--text-secondary); }
+    ul, ol { margin: 0 0 12px; padding-left: 20px; color: var(--text-secondary); }
+    li { margin-bottom: 5px; }
+    li strong { color: var(--text-primary); }
+
+    /* 代码与按键 */
+    code {
+      font-family: var(--font-mono);
+      font-size: 12.2px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-subtle);
+      color: #1e3a8a;
+      border: 1px solid var(--border);
+    }
+    pre {
+      margin: 8px 0 14px;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      color: #e2e8f0;
+      overflow-x: auto;
+      font: 12.2px/1.6 var(--font-mono);
+      border: 1px solid #1e293b;
+    }
+    pre code { background: transparent; color: inherit; border: 0; padding: 0; }
+    kbd {
+      display: inline-block;
+      padding: 1px 6px;
+      font: 11.5px/1.4 var(--font-mono);
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      border-bottom-width: 2px;
+      border-radius: 5px;
+      white-space: nowrap;
+    }
+
+    /* 表格 */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 8px 0 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+    th, td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    th { background: var(--bg-subtle); color: var(--text-primary); font-weight: 650; white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    tbody tr:nth-child(even) { background: #fafcff; }
+
+    /* 提示框 */
+    .callout {
+      margin: 10px 0 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      background: #f8faff;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .callout.warn { border-left-color: var(--warn); background: #fffbeb; }
+    .callout.ok { border-left-color: var(--success); background: #f0fdf7; }
+    .callout strong { color: var(--text-primary); }
+
+    /* 图框与实景截图 */
+    figure.shot {
+      margin: 12px 0 18px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fbfdff;
+      box-shadow: var(--shadow-sm);
+    }
+    figure.shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid #e2e8f0;
+    }
+    figure.shot figcaption {
+      margin-top: 8px;
+      font-size: 12.2px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    figure.shot figcaption strong { color: var(--text-primary); }
+
+    .arch-figure {
+      margin: 12px 0 16px;
+      padding: 14px;
+      background: #fbfdff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      text-align: center;
+    }
+    .arch-figure svg { width: 100%; max-width: 820px; height: auto; display: block; margin: 0 auto; }
+    .arch-caption { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+
+    /* 卡片栅格 */
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 10px 0 14px;
+    }
+    .spec-card {
+      padding: 11px 13px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: #fbfdff;
+    }
+    .spec-card h4 { margin: 0 0 5px; font-size: 13.2px; color: var(--text-primary); }
+    .spec-card p { margin: 0; font-size: 12.4px; line-height: 1.58; }
+
+    /* 示例教学区块与分步卡片 */
+    .tutorial-box {
+      margin: 18px 0 24px;
+      padding: 16px 18px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: #fcfdff;
+      scroll-margin-top: 64px;
+    }
+    .tutorial-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tutorial-head h3 { margin: 0; font-size: 15.5px; color: var(--text-primary); }
+    .tutorial-tag {
+      font-size: 11.5px;
+      font-weight: 650;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .tutorial-goal {
+      margin: 0 0 12px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .step-card {
+      margin: 12px 0;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #ffffff;
+    }
+    .step-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 6px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      flex: 0 0 auto;
+    }
+    .step-card p { margin: 0 0 8px; font-size: 13px; }
+    .step-card figure.shot { margin: 6px 0 0; padding: 6px; box-shadow: none; }
+
+    .doc-footer {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 920px) {
+      .doc-shell { grid-template-columns: 1fr; padding: 12px; }
+      .doc-toc { position: static; max-height: none; }
+      .doc-main { padding: 18px 16px 26px; }
+      .spec-grid { grid-template-columns: 1fr; }
+    }
+
+    /* 打印与 PDF 排版规则 */
+    @page {
+      size: A4;
+      margin: 14mm 12mm 14mm 12mm;
+    }
+    @media print {
+      body {
+        background: #ffffff !important;
+        font-size: 10pt;
+        line-height: 1.56;
+        color: #0f172a;
+      }
+      .doc-topbar, .doc-toc { display: none !important; }
+      .doc-shell { display: block; max-width: none; padding: 0; margin: 0; }
+      .doc-main { border: 0; box-shadow: none; padding: 0; border-radius: 0; }
+      section.chapter { margin-top: 16pt; padding-top: 10pt; }
+      h2, h3, .step-title { break-after: avoid; page-break-after: avoid; }
+      pre, table, .callout, .arch-figure, .spec-card, figure.shot, .step-card {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .tutorial-box { padding: 10pt 12pt; margin: 10pt 0; }
+      .table-wrap { overflow: visible; }
+      pre {
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #f8fafc !important;
+        color: #0f172a !important;
+        border: 1px solid #cbd5e1 !important;
+      }
+      figure.shot img { max-height: 118mm; width: auto; max-width: 100%; margin: 0 auto; }
+      a { color: #1d4ed8; text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="doc-topbar">
+    <div class="doc-brand">
+      <span class="doc-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <ellipse cx="12" cy="6" rx="7" ry="3"/>
+          <path d="M5 6v6c0 1.66 3.13 3 7 3s7-1.34 7-3V6"/>
+          <path d="M5 12v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6"/>
+        </svg>
+      </span>
+      <span class="doc-brand-title">RTDB 软件说明书</span>
+      <span class="doc-brand-sub">图文实操版 · 含 6 大示例教学</span>
+    </div>
+    <nav class="doc-actions" aria-label="文档操作">
+      <a class="doc-btn" href="/" title="返回 RTDB 管理终端">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+        <span>返回管理终端</span>
+      </a>
+      <a id="btn-download-html" class="doc-btn" href="/manual/download?format=html" download="RTDB软件说明书.html">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>下载 HTML</span>
+      </a>
+      <a id="btn-download-pdf" class="doc-btn primary" href="/manual/download?format=pdf" download="RTDB软件说明书.pdf">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
+        <span>下载 PDF</span>
+      </a>
+      <button type="button" class="doc-btn" onclick="window.print()">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+        <span>打印</span>
+      </button>
+    </nav>
+  </header>
+
+  <div class="doc-shell">
+    <aside class="doc-toc" aria-label="说明书目录">
+      <div class="doc-toc-title">目录导航</div>
+      <ul>
+        <li><a href="#sec-bg">1. 项目背景、设计目的与产品特征</a></li>
+        <li><a href="#sec-arch">2. 总体架构与安装启动</a></li>
+        <li><a href="#sec-ui">3. 界面布局与侧边栏用法</a></li>
+        <li><a href="#sec-db">4. 多库管理与本地文件会话</a></li>
+        <li><a href="#sec-data">5. 数据浏览、编辑与 SQL 查询</a></li>
+        <li><a href="#sec-schema">6. 表结构迁移、曲线与采样点</a></li>
+        <li><a href="#sec-ops">7. 运维诊断、审计日志与任务</a></li>
+        <li><a href="#sec-theme">8. 主题、多语言与快捷键</a></li>
+        <li><a href="#sec-tutorials">9. 示例教学（25 步全截图）</a></li>
+        <li><a class="toc-sub" href="#tut-1">示例 1：建库、建表与改数保存</a></li>
+        <li><a class="toc-sub" href="#tut-2">示例 2：多行 SQL、执行计划与导出</a></li>
+        <li><a class="toc-sub" href="#tut-3">示例 3：双轴曲线与图上改数联动</a></li>
+        <li><a class="toc-sub" href="#tut-4">示例 4：有数据表加字段与配索引</a></li>
+        <li><a class="toc-sub" href="#tut-5">示例 5：侧栏图标轨、排序与换肤</a></li>
+        <li><a class="toc-sub" href="#tut-6">示例 6：采样点监控、体检与查日志</a></li>
+        <li><a href="#sec-api">10. REST API 与 Python SDK</a></li>
+        <li><a href="#sec-faq">11. 常见问题与安全边界</a></li>
+        <li><a href="#sec-summary">12. 项目总结</a></li>
+      </ul>
+    </aside>
+
+    <main class="doc-main">
+      <div class="doc-hero">
+        <div class="doc-hero-kicker">RTDB USER MANUAL · 实时数据库与浏览器管理终端</div>
+        <h1>RTDB 实时数据库与 Web 管理终端软件说明书</h1>
+        <p class="doc-hero-desc">
+          这是一份写给现场工程人员、调度调试员和研发同事看的实操手册。全书用直白的话讲清楚 RTDB 用来干什么、怎么启动、每个按钮点了会怎样，并配了真实界面截图和 6 套从头做到尾的示例教学，照着做一遍就能上手。
+        </p>
+        <div class="meta-strip">
+          <span><strong>运行前提：</strong>Python 3.10+（标准库直接跑，含对象列需 <code>msgpack&gt;=1</code>）</span>
+          <span><strong>常用地址：</strong>SQLite 管理终端 <code>127.0.0.1:8878</code> / 统一入口 <code>:8877</code></span>
+          <span><strong>支持文件：</strong><code>.db</code> / <code>dbdef</code> / <code>.e</code> / <code>.xlsx/.xls</code> / <code>.csv</code> / <code>.json</code></span>
+          <span><strong>离线阅读：</strong>本 HTML 已内置全部高清截图，下载后断网双击即可看全</span>
+        </div>
+      </div>
+
+      <!-- =====================================================================
+           第 1 章：项目背景、设计目的与产品特征
+           ===================================================================== -->
+      <section id="sec-bg" class="chapter">
+        <h2><span class="sec-no">01</span> 项目背景、设计目的与产品特征</h2>
+
+        <h3>1.1 项目背景：现场到底难在哪里？</h3>
+        <p>
+          在电力调度、SCADA、EMS、AGC、新能源场站以及各类工业仿真测试现场，每天都要和大量的实时库表打交道——比如设备台账、控制参数、96 点发电计划曲线、四遥指令、告警记录等。过去大家干这些活，通常会碰到几件非常头疼的事：
+        </p>
+        <ul>
+          <li><strong>桌面工具装起来麻烦：</strong>老式 Qt / C++ 管理工具往往和操作系统、运行库强绑定，换一台 Windows 或 Linux 机器就得重新配环境，远程调试时更是不方便。</li>
+          <li><strong>通用数据库工具“水土不服”：</strong>拿 Navicat、DBeaver 去开工程库，看不到表和字段对应的中文业务名，也认不出工程里的下拉枚举值（比如 <code>运行|停运|检修</code>）和 E 格式文件，更没法顺手把 96 点计划数据画成曲线拖动微调。</li>
+          <li><strong>改数提心吊胆：</strong>后台采集程序（如 SCADA / PAS）和人工调试同时连着库，普通工具改完直接覆盖，很容易把别人刚改的数据冲掉；或者改了一半表不小心关了浏览器，前面填了半小时的数据全丢了。</li>
+          <li><strong>工程文件来回倒腾：</strong>现场手里经常拿到的是 E 文件（<code>.e/.qs/.dt</code>）、Excel 工作簿（<code>.xlsx/.xls</code>）或 CSV，想看一眼、改几个点还得先写脚本导库，改完再导回去，费时还容易把格式弄乱。</li>
+        </ul>
+
+        <h3>1.2 设计目的：我们想做成什么样？</h3>
+        <p>
+          做 RTDB 这套软件，出发点非常朴素，就奔着四个实用目标去：
+        </p>
+        <ol>
+          <li><strong>装机零门槛，打开浏览器就能管库：</strong>服务端只用 Python 自带的标准库（不需要装 Flask、Django、Nginx 或数据库驱动），一行命令起服务，本机或受控内网打开浏览器就能用。</li>
+          <li><strong>一份表定义，管住程序和界面两端：</strong>用统一的 <code>TableDefinition</code>（中英文表名、字段名、类型、联合主键、默认值、显示控件和辅助索引）同时约束底层存储和网页界面，既能给业务程序毫秒级读写，又能让值班员在网页上像用 Excel 一样直观看懂和修改。</li>
+          <li><strong>改数据有“安全气囊”：</strong>所有改动先高亮暂存，提供 50 步撤销重做、待保存清单预览、浏览器 IndexedDB 自动存草稿、提交时按行版本做并发冲突检测（409 逐字段比对合并），以及单事务写入与审计日志留痕，把误操作风险压到最低。</li>
+          <li><strong>一个窗口打通常见工程格式：</strong>除了管理服务端 SQLite 多表库和 File-Mapped 内存映射库，还能直接在顶栏点「本地文件」打开本机的 E 文件、Excel 多 Sheet 工作簿和 CSV，直接改数、查 SQL、画曲线并原格式保存。</li>
+        </ol>
+
+        <h3>1.3 产品特征一览</h3>
+        <div class="spec-grid">
+          <div class="spec-card">
+            <h4>零外部 Web 依赖，启动即用</h4>
+            <p>HTTP 服务基于 Python 标准库多线程实现，支持 gzip 压缩、ETag 缓存和断点分块传输，拷贝源码就能跑。</p>
+          </div>
+          <div class="spec-card">
+            <h4>三大存储引擎按需选用</h4>
+            <p>主力 SQLite 多表引擎（WAL+FULL，表定义内置在 <code>.db</code> 里）；超低延迟本机读写用 File-Mapped mmap；多节点共享用 Redis。</p>
+          </div>
+          <div class="spec-card">
+            <h4>高密度工程界面，一眼看全数据</h4>
+            <p>单列双行中英文表/字段名、可折叠 52px 图标轨与浮出菜单、超 6000 格自动虚拟滚动，80% 以上屏幕面积留给数据和曲线。</p>
+          </div>
+          <div class="spec-card">
+            <h4>表格与双轴曲线双向联动</h4>
+            <p>框选表格数值右键一键画左/右轴曲线，还能直接在图上拖动数据点改数值，表格自动标黄待保存，按 <code>Ctrl+Z</code> 随时撤销。</p>
+          </div>
+          <div class="spec-card">
+            <h4>有数据表也能安全迁移结构</h4>
+            <p>增删非主键列、改中文名、配单列或联合辅助索引前可先点「预览」走全量校验，保存时单事务提交，出错整表回滚不伤老数据。</p>
+          </div>
+          <div class="spec-card">
+            <h4>运维体检 + 事务回执 + 按日审计</h4>
+            <p>内置运维诊断页集中看库健康、存储清理、后台任务和接口耗时；写操作同事务落回执防重放，日志按天切分可毫秒级检索。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 2 章：总体架构与安装启动
+           ===================================================================== -->
+      <section id="sec-arch" class="chapter">
+        <h2><span class="sec-no">02</span> 总体架构与安装启动</h2>
+        <p>
+          RTDB 分为三层：最上面是浏览器页面（主管理终端和轻量管理台），中间是纯 Python 标准库写的 HTTP 服务与安全沙箱，最下面是可切换的三种存储内核。
+        </p>
+
+        <div class="arch-figure">
+          <svg viewBox="0 0 820 228" role="img" aria-label="RTDB 分层架构图">
+            <defs>
+              <linearGradient id="gAccent" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#3b6ef0"/>
+                <stop offset="100%" stop-color="#6355eb"/>
+              </linearGradient>
+            </defs>
+            <rect x="20" y="10" width="780" height="46" rx="10" fill="#eef4ff" stroke="#93b4fa"/>
+            <text x="410" y="30" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">浏览器管理界面：SQLite 主管理终端 (web/sqlite_static) · 轻量台 (web/static) · 说明书 (/manual)</text>
+            <text x="410" y="47" text-anchor="middle" font-size="11" fill="#475569">表索引/字段树 · 虚拟表格 · 多行 SQL · 双轴曲线 · 采样点监控 · 运维诊断 · 本地 E/Excel/CSV 会话</text>
+            <path d="M410 56 L410 72" stroke="#64748b" stroke-width="1.6"/>
+            <polygon points="405,69 415,69 410,75" fill="#64748b"/>
+            <rect x="20" y="76" width="780" height="58" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+            <text x="410" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Python 标准库 HTTP 服务层 (web/sqlite_server.py · web/server.py)</text>
+            <text x="410" y="114" text-anchor="middle" font-size="11" fill="#475569">工作区沙箱 · 409 乐观锁校验 · 后台任务账本 (.web-tasks) · 事务内回执 (rtdb_web_commits) · 按日审计日志</text>
+            <text x="410" y="128" text-anchor="middle" font-size="10.5" fill="#64748b">REST API · 分块上传与断点快照 · gzip / ETag / Server-Timing 耗时统计</text>
+            <path d="M160 134 L160 152 M410 134 L410 152 M660 134 L660 152" stroke="#64748b" stroke-width="1.5"/>
+            <polygon points="155,149 165,149 160,155" fill="#64748b"/>
+            <polygon points="405,149 415,149 410,155" fill="#64748b"/>
+            <polygon points="655,149 665,149 660,155" fill="#64748b"/>
+            <rect x="20" y="156" width="248" height="60" rx="10" fill="url(#gAccent)"/>
+            <text x="144" y="178" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">SQLite 多表引擎（主力推荐）</text>
+            <text x="144" y="195" text-anchor="middle" font-size="10.5" fill="#e0e7ff">WAL + FULL · 单 .db 自带结构定义</text>
+            <text x="144" y="209" text-anchor="middle" font-size="10.5" fill="#e0e7ff">兼容原生 SQLite（PAS/SCADA 互通）</text>
+            <rect x="286" y="156" width="248" height="60" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+            <text x="410" y="178" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">File-Mapped mmap 引擎</text>
+            <text x="410" y="195" text-anchor="middle" font-size="10.5" fill="#475569">定长二进制槽位 · CRC32 Redo WAL</text>
+            <text x="410" y="209" text-anchor="middle" font-size="10.5" fill="#475569">O(1) 主键直查与热读缓存</text>
+            <rect x="552" y="156" width="248" height="60" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+            <text x="676" y="178" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Redis 引擎</text>
+            <text x="676" y="195" text-anchor="middle" font-size="10.5" fill="#475569">复用同一套 TableDefinition 规则</text>
+            <text x="676" y="209" text-anchor="middle" font-size="10.5" fill="#475569">适合多进程 / 多节点共享实时态</text>
+          </svg>
+          <div class="arch-caption">图 2-1 RTDB 三层架构与三大存储引擎分工</div>
+        </div>
+
+        <h3>2.1 安装与启动命令</h3>
+        <p>只需要本机有 Python 3.10+ 即可启动（如果表里有 <code>list/dict/json</code> 列，额外 <code>pip install msgpack</code>）：</p>
+        <pre><code># 方式一：启动 SQLite 主管理终端（推荐，默认端口 8878）
+cd D:\codex\rtdb
+python -m web.sqlite_server --host 127.0.0.1 --port 8878 --workspace-dir D:\codex\workspace
+
+# 方式二：通过统一入口启动（默认引擎就是 sqlite，默认端口 8877）
+python -m web.server --engine sqlite --port 8877 --workspace-dir D:\codex\workspace
+
+# 方式三：启动 File-Mapped 内存映射轻量管理台
+python -m web.server --engine file_mapped --port 8877</code></pre>
+        <p>启动后，浏览器打开 <code>http://127.0.0.1:8878</code> 即可使用管理终端；打开 <code>http://127.0.0.1:8878/manual</code> 可随时在线查看或下载本说明书。</p>
+
+        <h3>2.2 常用启动参数</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>参数</th><th>默认值</th><th>干什么用的</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>--host</code></td><td><code>127.0.0.1</code></td><td>监听地址。默认只让本机访问，避免内网机器误连乱改库</td></tr>
+              <tr><td><code>--port</code></td><td><code>8878</code> / <code>8877</code></td><td>Web 服务端口号</td></tr>
+              <tr><td><code>--workspace-dir</code></td><td><code>../workspace</code></td><td>允许网页浏览和读写的文件根目录。所有越界路径、软链接都会被拦下</td></tr>
+              <tr><td><code>--data-dir</code></td><td><code>.</code></td><td>工作区下默认打开的数据目录</td></tr>
+              <tr><td><code>--schema-dir</code></td><td><code>.rtdb-schema</code></td><td>导出多表 JSON / Python 定义文件的目录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 3 章：界面布局与侧边栏用法
+           ===================================================================== -->
+      <section id="sec-ui" class="chapter">
+        <h2><span class="sec-no">03</span> 界面布局与侧边栏用法</h2>
+        <p>
+          打开主管理终端后，界面按工程习惯分成五块：最上方是<strong>顶栏</strong>（切库、开本地文件、看连接状态、换主题语言、打开说明书和全屏）；左边是<strong>表索引和显示字段栏</strong>；中间是<strong>四大工作区页签</strong>（结果展示、表结构、采样点定义、运维诊断）；下面是可拉大拉小的<strong>曲线 / 采样 / 日志</strong>抽屉；最底下一行固定显示当前工作区路径和刷新耗时。
+        </p>
+
+        <figure class="shot">
+          <img src="{{IMG:01_main_overview.jpg}}" alt="RTDB 主管理终端全景界面">
+          <figcaption><strong>图 3-1 主管理终端全景：</strong>顶栏挂有数据库快切器、本地文件、主题语言与右侧书本形「软件说明书」入口；左侧为单列双行表索引与显示字段树；右侧主区呈现冻结主键列的表格数据与底栏曲线区。</figcaption>
+        </figure>
+
+        <h3>3.1 左侧栏的 6 个顺手设计</h3>
+        <ul>
+          <li><strong>① 滑动指示条：</strong>点选左侧任意一张表，左边那条蓝色流光竖线会平滑跟到当前表上，不会生硬跳变，一眼就能定位正在看哪张表。</li>
+          <li><strong>② 一键收成 52px 图标轨：</strong>表列很多、嫌左侧占地方时，点顶栏最左边的「折叠侧栏」图标（或把分隔条往左拖到底），侧栏会收成一条 52px 窄图标条，保留「数据表（带表数徽章）」「显示字段」「新建表」「展开」四个按钮，右侧表格立马宽敞很多。</li>
+          <li><strong>③ 浮出式菜单：</strong>收成 52px 图标条后，不用重新展开侧栏，鼠标移到或点一下「数据表」或「显示字段」图标，旁边就会飘出一个毛玻璃浮层，可以直接搜表、切表、勾选隐藏列，按 <kbd>Esc</kbd> 或点外面就关掉。</li>
+          <li><strong>④ 显示字段手风琴：</strong>侧栏下半截的「显示字段」可以平滑展开或收起，并记住你的习惯。在里面输入关键词能秒滤字段，<strong>单击字段</strong>表格自动滚到那一列并闪一下提示，<strong>双击字段</strong>直接把字段名插到 SQL 输入框里。</li>
+          <li><strong>⑤ 拖宽与双击复原：</strong>拖动侧栏和主区之间的竖分隔条可以无卡顿调宽；拖乱了直接<strong>双击分隔条</strong>，立马回到默认舒适宽度（<code>204px</code>）。</li>
+          <li><strong>⑥ 拖拽排表序与键盘微调：</strong>把常用的表放最上面很省心——鼠标移到表名上，左侧会出现 6 个小点 <code>⋮⋮</code>，按住就能上下拖顺序；或者点一下表列表后按 <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> 移动，排好的顺序会按当前数据库自动记住。</li>
+        </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:02_sidebar_rail_flyout.jpg}}" alt="52px 图标轨与浮出式菜单">
+          <figcaption><strong>图 3-2 折叠后的 52px 图标轨与浮出菜单：</strong>侧栏收窄后不丢操作入口，点开「数据表」浮层即可直接搜索并切换表，中英文双行显示清晰不裁切。</figcaption>
+        </figure>
+
+        <div class="callout">
+          <strong>单列双行命名小贴士：</strong>左侧表名和字段名都采用「上面中文、下面小字英文」的单列排版。如果中英文名字完全一样（例如 <code>dev_type</code>），下面就不重复显示英文；如果其中一个为空，也自动省掉空行，节省横向空间。
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 4 章：多库管理与本地文件会话
+           ===================================================================== -->
+      <section id="sec-db" class="chapter">
+        <h2><span class="sec-no">04</span> 多库管理与本地文件会话</h2>
+
+        <h3>4.1 多个工作区和数据库怎么切？</h3>
+        <p>
+          点顶栏的数据库路径按钮（比如 <code>realtime/qinling/sqldb/agc/agc.db</code>），会直接下拉列出当前目录的所有 <code>.db</code> 库，点一下就能切换；点最下面的「浏览目录 / 上传 / 新建…」（或者<strong>双击左上角「RTDB 管理终端」标题</strong>）会弹出完整的数据库文件管理窗口。
+        </p>
+        <ul>
+          <li><strong>目录隔离不串库：</strong>不同目录下可以放同名 <code>.db</code>，不同库里也可以有同名表；浏览器按目录和库分别保存 SQL 历史、草稿和列宽，切库前如果有未保存的修改会主动提醒，不会静默丢数。</li>
+          <li><strong>网址直接定位库：</strong>可以把带参数的地址直接发给同事，打开就进对应库，例如：<br><code>http://127.0.0.1:8878/?workspace=realtime/qinling/sqldb/agc&amp;database=agc.db</code></li>
+          <li><strong>文件管理全套工具：</strong>支持在指定目录下新建子目录、新建空库或带首张表的库、分块断点上传大 <code>.db</code> 文件、打包下载整库快照；碰到坏定义或老版本旧库，还能在列表里一键「重建内置定义」或「清理孤儿表」。</li>
+          <li><strong>原生 SQLite 库互通：</strong>SCADA / PAS 自己在用的原生 SQLite 库，只要写入了 RTDB 内置定义（<code>storage_format=native</code>），就能直接在网页里查、改、增删记录和做安全 DDL，不影响原程序读取。</li>
+        </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:03_db_switcher.jpg}}" alt="顶栏数据库快速切换菜单">
+          <figcaption><strong>图 4-1 顶栏快速切库下拉：</strong>一眼看清当前目录下的库文件与中文备注，并可直接跳转到打开本地文件或浏览整个工作区目录。</figcaption>
+        </figure>
+
+        <h3>4.2 本地 E / Excel / CSV 文件免导入直接编辑</h3>
+        <p>
+          手里有一个从现场拷回来的 E 文件（<code>.e / .qs / .dt / .txt / .dat</code>）、Excel 表格（<code>.xlsx / .xlsm / .xls</code>）或者 CSV/TSV，不想建数据库导入？直接点顶栏的 <strong>「本地文件」</strong> 按钮选文件即可：
+        </p>
+        <ul>
+          <li><strong>多表自动映射：</strong>E 文件里的每个 <code>&lt;段名&gt;</code>、Excel 里的每个 Sheet，都会像数据库表一样列在左侧栏里。</li>
+          <li><strong>全功能直接用：</strong>表格编辑、搜表、SQL 查询、按列筛选、画双轴曲线全部照常工作，Excel 还支持直接点「新建表」增加新 Sheet。</li>
+          <li><strong>改完原格式保存：</strong>改完后顶栏会出现「保存文件」按钮，点一下直接按原格式（E / Excel / CSV）导出保存；点旁边的 <code>×</code> 即可退出本地文件，秒切回原来的服务端数据库。</li>
+        </ul>
+      </section>
+
+      <!-- =====================================================================
+           第 5 章：数据浏览、编辑与 SQL 查询
+           ===================================================================== -->
+      <section id="sec-data" class="chapter">
+        <h2><span class="sec-no">05</span> 数据浏览、编辑与 SQL 查询</h2>
+
+        <h3>5.1 表格浏览与大表不卡顿的秘密</h3>
+        <ul>
+          <li><strong>主键冻结 + 居中对齐：</strong>带 <code>KEY</code> 标志的主键列固定在左侧，横向滚动看后面的几十个字段时，依然知道当前是哪台设备。</li>
+          <li><strong>分页与游标：</strong>每页可选 <code>50 / 100 / 200 / 500</code> 条。顺着主键点上一页/下一页时，后端自动走 Keyset 游标，翻到几十万行后面也不慢。</li>
+          <li><strong>超 6000 格自动虚拟滚动：</strong>当一页里「行数 × 显示列数 &gt; 6000」时自动只渲染眼睛看得到的那一屏单元格，不卡浏览器，但跨屏选区、复制粘贴、双击改值照样好使。</li>
+          <li><strong>选区实时算统计：</strong>用鼠标拉选一片数值单元格，表格左下方会自动算出 <code>均值 / 最小 / 最大 / 求和</code>，不用拷到 Excel 里再拉公式。</li>
+          <li><strong>无感自动刷新：</strong>工具栏最右边可以设 <code>1s / 5s / 10s / 30s / 60s</code> 或自定义秒数自动刷新；如果后台数据没变，表格不会重绘闪烁，选区和滚动条纹丝不动。</li>
+        </ul>
+
+        <h3>5.2 改数据、撤销重做、草稿保护与 409 冲突合并</h3>
+        <ul>
+          <li><strong>所见即所得编辑：</strong>双击普通单元格直接改，布尔列点一下复选框切换，下拉枚举列直接选。改完先标黄暂存，不会立刻写进数据库。</li>
+          <li><strong>50 步撤销重做 + 变更预览：</strong>改错了按 <kbd>Ctrl</kbd>+<kbd>Z</kbd> 退回去，退多了按 <kbd>Ctrl</kbd>+<kbd>Y</kbd> 找回来；保存前点「预览」，把改了哪几行、原值新值列成清单核对一遍，点哪行表格就跳到哪格。</li>
+          <li><strong>不怕误关页面（IndexedDB 草稿）：</strong>每次改完停顿 250 毫秒，浏览器会自动在本地存一份草稿（按目录、库、表、标签页隔离开）。不小心刷了网页或关了浏览器，下次再进这张表会弹出「发现未保存草稿」，让你选恢复、导出或删除——恢复不会自动写库，核对完按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 才真正提交。</li>
+          <li><strong>多人同时改不静默覆盖（409 冲突）：</strong>保存时会核对每一行的版本号。如果别人刚改了同一条记录，保存会被安全拦住，并弹出对比窗口列出「你打开时的原值 / 服务器现在的值 / 你改的值」，每个字段让你自己勾选留谁的，合并完再按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存。</li>
+        </ul>
+
+        <h3>5.3 单行 / 多行 SQL、快捷筛选与右键菜单</h3>
+        <p>
+          表格上方集成了一套完整的查询栏：平时写简单查询直接在单行框敲完按 <kbd>Enter</kbd>；不想写 SQL 可以用旁边的「快捷筛选」选字段、选运算符（<code>= / != / &gt; / LIKE / 为空</code>）点对勾；写长 SQL 时点输入框右边 <code>&lt;&gt;</code> 图标展开<strong>多行 SQL 抽屉</strong>，支持收藏常用语句和看<strong>执行计划</strong>。
+        </p>
+
+        <figure class="shot">
+          <img src="{{IMG:04_sql_drawer_context_menu.jpg}}" alt="多行 SQL 抽屉与表格右键菜单">
+          <figcaption><strong>图 5-1 多行 SQL 抽屉与右键上下文菜单：</strong>上方展开多行编辑器、常用 SQL 收藏下拉和「执行计划」按钮；表格单元格上点右键即可直达复制粘贴、快捷筛选、行操作、草稿恢复、绘制曲线、采样点与导入导出。</figcaption>
+        </figure>
+
+        <div class="callout warn">
+          <strong>SQL 安全红线：</strong>单次查询最多返回 <code>500</code> 行、超时 <code>5</code> 秒自动中止；禁止多语句拼接、禁止 <code>PRAGMA / ATTACH / DDL</code>；执行 <code>INSERT / UPDATE / DELETE</code> 写入语句时，必须按弹窗提示输入当前表名二次确认，且受表结构类型与主键校验保护。
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 6 章：表结构迁移、曲线与采样点
+           ===================================================================== -->
+      <section id="sec-schema" class="chapter">
+        <h2><span class="sec-no">06</span> 表结构迁移、曲线与采样点</h2>
+
+        <h3>6.1 表结构设计与安全在线迁移</h3>
+        <p>切到 <strong>「表结构」</strong> 页签，可以图形化管理表的中英文名、字段类型（<code>int / double / str / bool / list / dict</code> 等）、主键勾选项、默认值、界面显示控件（文本、整数、浮点数、下拉框、开关等）及选项列表。</p>
+        <ul>
+          <li><strong>有数据时的保护规则：</strong>表里已经有业务数据时，可以放心改中文名、改显示控件、增加非主键字段（老记录自动补 <code>NULL</code>）或删掉不需要的非主键字段；但为了不把历史数据搞乱，已有字段的英文名、数据类型和主键组成会被锁定。如果是空表，则所有字段属性和顺序都能自由改。</li>
+          <li><strong>单列与联合辅助索引：</strong>点顶部「索引」按钮，可以改手动索引模式并按顺序组合多个字段建联合索引（如 <code>["status", "active_kw"]</code>）。只调索引时不会重新校验扫描全表数据，非常快。</li>
+          <li><strong>先「预览」再「保存」：</strong>点「预览」会模拟完整迁移过程，列出每一项增删改和记录校验结果；确认无误再点「保存结构」，单事务落库，出错全部回滚。</li>
+        </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:06_schema_editor.jpg}}" alt="表结构设计页">
+          <figcaption><strong>图 6-1 表结构定义页：</strong>支持按关键词过滤字段，顶部集成「索引」「预览」「校验」「导出」「删除空表结构」「保存结构」全部工具，主键列与类型一目了然。</figcaption>
+        </figure>
+
+        <h3>6.2 双轴交互曲线与图上改数</h3>
+        <ul>
+          <li><strong>怎么画曲线：</strong>在结果表格里框选一片数值单元格（或者整列），右键选「绘制曲线 → 添加至左轴曲线 / 右轴曲线」，底部画布立刻出图；也能点空画布中间的「一键绘制数值列」快速看图。</li>
+          <li><strong>怎么看曲线：</strong>鼠标在图上滑过会出现十字游标显示各条曲线精确值，点一下图可以固定游标；点右上角图例可隐藏/显示某条线；右键画布可改标题、坐标轴上下限、线色和点样式，点右上角放大图标可全屏看图或导出图片。</li>
+          <li><strong>图上直接改数：</strong>按住曲线上的某个数据点上下拖动，对应表格单元格的数值会实时跟着变并标黄待保存；拖完按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 写库，不满意按 <kbd>Ctrl</kbd>+<kbd>Z</kbd> 一步撤回。</li>
+        </ul>
+
+        <h3>6.3 采样点定义与实时趋势</h3>
+        <p>
+          想持续盯住某台设备的有功功率、母线电压或开关状态随时间怎么变化？切到 <strong>「采样点定义」</strong> 页签点「+ 添加采样点」（或在表格单元格上右键直接「设为采样点」），选好表、主键行、数值/布尔字段、采样周期（<code>1s ~ 300s</code>）和后台留存点数，切到底部 <strong>「采样」</strong> 页就能看到不断滚动刷新的实时趋势图，还支持把整套采样方案导出成 JSON 供下次一键导入。
+        </p>
+
+        <figure class="shot">
+          <img src="{{IMG:07_sample_trends.jpg}}" alt="添加采样点配置窗口">
+          <figcaption><strong>图 6-2 添加采样点配置弹窗：</strong>通过下拉选择直接绑定数据表、主键记录行、监测字段、左/右轴、采样周期与后台留存点数，免去手敲主键和字段名。</figcaption>
+        </figure>
+      </section>
+
+      <!-- =====================================================================
+           第 7 章：运维诊断、审计日志与任务
+           ===================================================================== -->
+      <section id="sec-ops" class="chapter">
+        <h2><span class="sec-no">07</span> 运维诊断、审计日志与任务</h2>
+
+        <h3>7.1 运维诊断中心：把系统底细摊开看</h3>
+        <p>切到 <strong>「运维诊断」</strong> 页签，一个屏幕就能把当前工作区和服务的健康情况摸清楚：</p>
+        <ul>
+          <li><strong>顶部指标条：</strong>一目了然展示当前库、库文件总数、可清理项、活跃后台任务数和采样点数，右侧带「库文件管理」「整库快照」「存储清理」「回执压缩」四个直达按钮。</li>
+          <li><strong>四块核心面板：</strong>左上列举当前目录所有 <code>.db</code> 大小、表数和健康状态；右上展示上传暂存、快照、任务记录和审计日志的磁盘占用及保留策略；左下展示后台长任务队列；右下展示最近每次请求的耗时拆解（请求 / 服务 / 界面毫秒数），点「完整报表」可看更细的加锁、SQL 取数、解码和渲染分段耗时。</li>
+        </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:08_ops_center.jpg}}" alt="运维诊断中心界面">
+          <figcaption><strong>图 7-1 运维诊断中心：</strong>一屏掌握数据库体积健康、磁盘占用留存、后台任务队列及近几次请求的服务端/前端耗时明细。</figcaption>
+        </figure>
+
+        <h3>7.2 事务内回执与后台长任务</h3>
+        <ul>
+          <li><strong>不怕断网重复写：</strong>网页提交修改前会先生成 32 位 <code>request_id</code>，后端把业务修改和回执凭证（<code>rtdb_web_commits</code>）放在同一个 SQLite 事务里提交。就算提交完正好断网或重启服务，前端只查原任务状态拿结果，绝不会把同一批数据写两遍。</li>
+          <li><strong>慢操作不卡页面：</strong>批量导入、备份恢复等超过 30ms 的操作会自动转成后台任务（HTTP <code>202</code>），任务记录存在 <code>.web-tasks/ledger.sqlite</code>，网页通过长轮询实时显示进度，并允许在安全节点取消。</li>
+          <li><strong>回执压缩不丢凭证：</strong>点「回执压缩」可以把超过设定天数（默认 7 天）的历史明细用 zlib 压缩进 <code>rtdb_web_receipt_archive</code>（带 SHA-256 校验），减小体积同时继续保住防重放凭证。</li>
+        </ul>
+
+        <h3>7.3 持久化按日审计日志</h3>
+        <p>
+          所有建库、改结构、增删改查和失败报错，都会按本地日期落盘到 <code>rtdb-operation-logs/YYYY-MM-DD.jsonl</code>，并自动建查询索引（<code>.query-index.db</code>）。在底部切到 <strong>「日志」</strong> 页签，可以按日期、关键词、类别（结构/数据/系统）、状态（成功/失败）和「仅当前表」秒搜，还能设置日志保留天数（<code>0</code> 代表永久保留）或点「立即清理」。
+        </p>
+
+        <figure class="shot">
+          <img src="{{IMG:09_audit_logs.jpg}}" alt="底部持久化操作日志界面">
+          <figcaption><strong>图 7-2 底部审计日志页：</strong>支持按日期、关键词、类别与状态多条件过滤，红/绿徽章清晰区分成败与耗时，右侧可直接配置保留天数或导出当前页日志。</figcaption>
+        </figure>
+      </section>
+
+      <!-- =====================================================================
+           第 8 章：主题、多语言与快捷键
+           ===================================================================== -->
+      <section id="sec-theme" class="chapter">
+        <h2><span class="sec-no">08</span> 主题、多语言与快捷键</h2>
+
+        <h3>8.1 14 套外观主题与中 / 英 / 俄三语切换</h3>
+        <p>点顶栏右上角的<strong>调色盘图标</strong>，同一个菜单里就能切换语言和换肤，刷新页面后自动记住：</p>
+        <ul>
+          <li><strong>清雅浅色（6 套）：</strong>云岚清辉（默认）、霜华冰晶、青玉暖笺、雾蓝流光、玉格轻岚、素笺绛霞——适合白天办公和投影演示。</li>
+          <li><strong>星穹深色（8 套）：</strong>星夜柔蓝、幽蓝星海、极夜微光、暮霞鎏金、星雾琉璃、沧溟仙光、紫微星穹、青莲灵枢——适合夜间值班室和大屏监控，不刺眼。</li>
+          <li><strong>三语界面：</strong>支持 <strong>中文 / English / Русский</strong> 实时切换，只翻译按钮、菜单、表头壳层文案，绝不改动表里的真实业务数据。</li>
+        </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:10_theme_scifi_i18n.jpg}}" alt="外观主题与三语切换面板">
+          <figcaption><strong>图 8-1 外观风格与语言面板（沧溟仙光深色主题实景）：</strong>顶栏调色盘集中收纳三语切换与 14 套配色预览色块，点击即刻无刷新换肤。</figcaption>
+        </figure>
+
+        <h3>8.2 常用快捷键速查</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>快捷键</th><th>在哪按</th><th>有什么用</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>页面任意处</td><td>光标直接跳进左侧「搜索表名」框</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>结果展示 / 表结构</td><td>保存当前所有待提交的表格修改或表结构变更</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>结果展示</td><td>撤销上一步 / 重做编辑（最多保留 50 步）</td></tr>
+              <tr><td><kbd>F5</kbd></td><td>页面任意处</td><td>手动刷新当前表与库数据</td></tr>
+              <tr><td><kbd>?</kbd></td><td>非输入状态</td><td>弹出快捷键速查表</td></tr>
+              <tr><td><kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>SQL 输入框 / 多行抽屉</td><td>立即执行当前 SQL</td></tr>
+              <tr><td><kbd>方向键</kbd> / <kbd>Shift</kbd>+<kbd>方向键</kbd></td><td>数据表格</td><td>移动单元格光标 / 拉大片选区</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd> / <kbd>Home</kbd> / <kbd>End</kbd></td><td>数据表格</td><td>全选当前页 / 跳行首行尾（加 <kbd>Ctrl</kbd> 跳首末行）</td></tr>
+              <tr><td><kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd></td><td>左侧表列表聚焦时</td><td>把当前选中的表往上或往下挪一位</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>弹窗 / 浮层 / 编辑框</td><td>关闭弹窗或浮出菜单、取消单元格编辑、收起多行 SQL</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 9 章：示例教学（6 大场景 · 25 步全截图跟练）
+           ===================================================================== -->
+      <section id="sec-tutorials" class="chapter">
+        <h2><span class="sec-no">09</span> 示例教学（6 大场景 · 每步实景截图）</h2>
+        <p>
+          光看概念记不住，这一章直接带你走完 6 个现场最常碰到的真实操作场景，总共 25 个步骤，<strong>每一步都配了对应动作的真实运行截图</strong>。跟着图里标的位置点，十分钟就能把 RTDB 摸透。
+        </p>
+
+        <!-- 示例教学 1 -->
+        <div id="tut-1" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 1：从零新建数据库、建表、修改数据并安全保存</h3>
+            <span class="tutorial-tag">5 步 · 零基础必练</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>新建一个名叫 <code>demo_ems</code> 的数据库，建一张「场站受控设备表（<code>station_devices</code>）」，改几条设备目标出力和运行状态，核对无误后一次性提交入库。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 打开数据库文件管理窗口，新建服务端数据库</div>
+            <p>双击左上角 <strong>「RTDB 管理终端」</strong> 标题（或从顶栏数据库下拉选「浏览目录 / 上传 / 新建…」），点工具条的「新建数据库」展开创建区。依次填入英文名 <code>demo_ems</code>、中文名 <code>EMS 教学示范库</code>、首张表 <code>station_devices</code>，然后点右侧蓝色 <strong>「新建」</strong> 按钮。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut1_01_create_db.jpg}}" alt="示例1步骤1：新建服务端数据库">
+              <figcaption>图 9-1（示例 1 · 步骤 1）填写英文名、中文名与首张表名后点击「新建」。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 切到「表结构」页，配置 5 个业务字段</div>
+            <p>新建完成后页面会自动选中 <code>demo_ems.db</code> 和 <code>station_devices</code>。点上方 <strong>「表结构」</strong> 页签，点「+ 添加字段」依次配置 <code>dev_id</code>（主键整数）、<code>dev_name</code>（文本）、<code>active_kw</code>（浮点数）、<code>target_kw</code>（浮点数）和 <code>status</code>（下拉框，选项填 <code>运行|停运|检修</code>），确认后点右上角 <strong>「保存结构」</strong>。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut1_02_create_table.jpg}}" alt="示例1步骤2：配置表结构字段">
+              <figcaption>图 9-2（示例 1 · 步骤 2）在表结构页为场站受控设备表配置主键、数值列和下拉枚举列。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 在「结果展示」表里就地改数，观察待保存高亮</div>
+            <p>切回 <strong>「结果展示」</strong> 页，双击第 1、2 行的目标出力分别改成 <code>2100</code>、<code>1950</code>，再把第 4 行的运行状态从 <code>检修</code> 改成 <code>运行</code>。可以看到改过的格子自动变黄带左边竖条，页签上亮起小红点，右上角出现了 <strong>「预览」「保存 (3)」「撤销」</strong> 三个按钮。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut1_03_add_rows.jpg}}" alt="示例1步骤3：表格就地修改与待保存高亮">
+              <figcaption>图 9-3（示例 1 · 步骤 3）未提交的修改单元格自动高亮标黄，工具栏同步显示「保存 (3)」计数。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 点击「预览」，逐项核对原值与新值</div>
+            <p>正式落库前，点右上角 <strong>「预览」</strong> 按钮打开「待保存修改」窗口。这里把每一处修改的主键、字段、原值、新值清清楚楚列在一起；点任意一行窗口会关掉并直接把光标定位到那个单元格，避免手滑改错行。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut1_04_preview_edits.jpg}}" alt="示例1步骤4：查看待保存修改预览">
+              <figcaption>图 9-4（示例 1 · 步骤 4）提交前在「待保存修改」窗口核对 3 处字段的原值与新值。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 5</span> 按 Ctrl+S 或点「保存 (3)」一次性原子落库</div>
+            <p>核对没问题，点 <strong>「保存全部修改」</strong>（或在表格里直接按 <kbd>Ctrl</kbd>+<kbd>S</kbd>）。后端会在同一个 SQLite 事务里做完类型、主键和版本检查并写入磁盘；保存成功后黄色高亮消失，页签小红点熄灭，底栏显示本次保存耗时。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut1_05_saved.jpg}}" alt="示例1步骤5：保存成功后的干净表格">
+              <figcaption>图 9-5（示例 1 · 步骤 5）全部修改提交成功，表格恢复干净态，底部右下角提示保存与刷新耗时。</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <!-- 示例教学 2 -->
+        <div id="tut-2" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 2：多行 SQL 筛选、收藏常用语句、看执行计划并导出 CSV</h3>
+            <span class="tutorial-tag">4 步 · 数据查询与导出</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>查出所有状态为“运行”且有功功率 ≥ 1000 kW 的设备并按功率从大到小排，把这条常用语句存进收藏夹、看一眼有没有走索引，最后只导出关心的功率字段成 CSV。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 展开多行 SQL 抽屉，写好带条件的查询语句</div>
+            <p>点 SQL 输入框右侧的 <code>&lt;&gt;</code> 图标，下方会滑出多行 SQL 编辑器。输入清晰换行的 <code>SELECT ... WHERE status = '运行' AND active_kw &gt;= 1000 ORDER BY active_kw DESC</code>。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut2_01_multiline_sql.jpg}}" alt="示例2步骤1：展开多行 SQL 编辑器">
+              <figcaption>图 9-6（示例 2 · 步骤 1）在多行 SQL 抽屉中编写带条件过滤与排序的查询语句。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 点「执行 (Ctrl+Enter)」查看精确筛选结果</div>
+            <p>点蓝色 <strong>「执行 (Ctrl+Enter)」</strong> 按钮（或直接按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd>），表格立刻刷新出符合条件的 3 台高出力设备，且严格按 <code>active_kw</code> 从高到低排列。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut2_02_sql_result.jpg}}" alt="示例2步骤2：执行多行 SQL 查看结果">
+              <figcaption>图 9-7（示例 2 · 步骤 2）多行 SQL 执行完成，结果区仅显示满足条件的 3 台设备并按功率倒序展示。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 一键收藏该 SQL，并点「执行计划」检查索引命中</div>
+            <p>点 <strong>「☆ 收藏」</strong> 把语句存到当前库的常用 SQL 下拉框里，以后点一下就能复用；接着点 <strong>「执行计划」</strong>，弹出 SQLite <code>EXPLAIN QUERY PLAN</code> 分析，清楚告诉你走的是 <code>rtdb_data_station_devices_idx_c4</code> 索引，下面还贴心附带了 <code>c0~c4</code> 与真实字段名的对照表。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut2_03_sql_explain.jpg}}" alt="示例2步骤3：收藏 SQL 并查看执行计划">
+              <figcaption>图 9-8（示例 2 · 步骤 3）右下角提示已收藏，弹窗展示真实的 SQLite 索引命中与物理列映射。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 用左侧「显示字段」挑好要导的列，导出 CSV</div>
+            <p>收起 SQL 抽屉，在左下角「显示字段」搜索框里敲 <code>kw</code> 快速定位功率列并按需勾选显隐。因为 CSV 导出严格按当前勾选的显示字段生成，选好后把表格右上角格式保持为 <code>CSV</code>，点 <strong>「导出」</strong> 即可下载本次查询的完整结果（最多支持 10 万行）。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut2_04_export_csv.jpg}}" alt="示例2步骤4：过滤显示字段并导出 CSV">
+              <figcaption>图 9-9（示例 2 · 步骤 4）通过左侧字段过滤确认导出列，右上角点击 CSV「导出」下载结果文件。</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <!-- 示例教学 3 -->
+        <div id="tut-3" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 3：绘制双轴彩色曲线，并实现图上改数与表格联动</h3>
+            <span class="tutorial-tag">4 步 · 曲线分析与调参</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>打开「96 点有功计划曲线（<code>plan_curves_96</code>）」，把实测出力和计划出力画在左轴，把量纲完全不同的母线频率（~50Hz）画在右轴，调整样式并演示改数联动。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 选中数值单元格，右键打开「绘制曲线」菜单</div>
+            <p>在左侧点击切到 <code>plan_curves_96</code> 表，在表格里拉选你要画的数值列（或整列选中），点鼠标右键，把鼠标移到 <strong>「绘制曲线」</strong> 上，可以看到「添加至左轴曲线」和「添加至右轴曲线」两个选项。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut3_01_select_cells.jpg}}" alt="示例3步骤1：右键呼出绘制曲线菜单">
+              <figcaption>图 9-10（示例 3 · 步骤 1）在表格数值单元格上右键展开「绘制曲线」子菜单。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 左轴画出力、右轴画频率，双轴彩色曲线成型</div>
+            <p>分别把 <code>actual_mw</code>（实测出力）、<code>plan_mw</code>（计划出力）加入左轴，把 <code>freq_hz</code>（母线频率）加入右轴。底部 Canvas 立即画出三条平滑彩色曲线，左轴刻度 22.5~64.8 MW，右轴刻度 49.93~50.07 Hz，互不压扁；右上角图例还能随时切轴或点 <code>×</code> 移除某条线。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut3_02_dual_axis_chart.jpg}}" alt="示例3步骤2：双轴彩色交互曲线实景">
+              <figcaption>图 9-11（示例 3 · 步骤 2）左轴展示实测/计划出力曲线，右轴展示母线频率曲线，双量纲同屏清晰对比。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 右键画布打开「曲线设置」自定义颜色与样式</div>
+            <p>在底部曲线图空白处点鼠标右键，选择 <strong>「曲线设置」</strong>（也可点「左轴设置 / 右轴设置 / 标题设置」），就能给每条曲线改自定义名字、线色、线型（实线/虚线）、线宽和点形，点「应用」立即生效。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut3_03_chart_settings.jpg}}" alt="示例3步骤3：打开曲线设置弹窗">
+              <figcaption>图 9-12（示例 3 · 步骤 3）在「曲线设置」对话框里逐条自定义名称、配色、线型与拐点样式。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 图上调值与表格标黄实时同步，随时保存或撤销</div>
+            <p>把第 5 点（<code>04:00</code>）的计划出力拉高到 <code>64.5</code> 后，你会看到两处立刻联动：曲线上第 5 个点明显抬高，同时上方表格里第 5 行 <code>plan_mw</code> 单元格变成黄色待保存状态，底栏亮起「1 格待保存」。确认无误按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存，后悔就按 <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤回。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut3_04_chart_edit_sync.jpg}}" alt="示例3步骤4：曲线修改与表格待保存联动">
+              <figcaption>图 9-13（示例 3 · 步骤 4）修改点位后曲线与表格单元格实时同步标黄，右上角显示「保存 (1)」。</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <!-- 示例教学 4 -->
+        <div id="tut-4" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 4：给已有数据的表加字段、配索引、预检迁移并落盘</h3>
+            <span class="tutorial-tag">4 步 · 安全在线改结构</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>业务升级需要给已经存有数据的表新增 <code>voltage_kv</code>（母线电压 kV）字段并查看索引配置，在真正改表前先走一遍「预览」体检，确保老数据一条不丢。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 切到「表结构」页，点「+ 添加字段」填写新列</div>
+            <p>切到 <strong>「表结构」</strong> 页，点击右上角 <strong>「+ 添加字段」</strong>，在底部新行填入英文名 <code>voltage_kv</code>、中文名 <code>母线电压(kV)</code>、类型选 <code>double</code>、默认值填 <code>35.0</code>、显示类型选 <code>浮点数</code>。注意顶部「表结构」页签亮起小红点，表示有未保存的结构草稿。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut4_01_add_column.jpg}}" alt="示例4步骤1：已有数据表新增字段">
+              <figcaption>图 9-14（示例 4 · 步骤 1）为已有数据的表追加 <code>voltage_kv</code> 浮点字段，原有主键与字段类型自动受保护。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 点「索引」按钮，查看或配置单列 / 联合辅助索引</div>
+            <p>点结构页顶部 <strong>「索引」</strong> 按钮打开「索引设置」窗口。默认模式会为各列自动建辅助索引；如果表非常大且只想对常查字段建索引（比如按 <code>status + active_kw</code> 联合查询），切到「手动配置索引」添加联合索引即可，写库速度会明显提升。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut4_02_index_dialog.jpg}}" alt="示例4步骤2：打开辅助索引设置弹窗">
+              <figcaption>图 9-15（示例 4 · 步骤 2）在「索引设置」窗口管理默认索引策略或配置自定义单列/联合辅助索引。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 点「预览」，提前做结构迁移与历史数据校验</div>
+            <p>正式保存前，先点顶部 <strong>「预览」</strong> 按钮。后端会在不改动真实数据的前提下，跑一遍正式迁移的全部校验逻辑，列出所有变更明细并提示「校验通过，当前 XX 条记录。保存时会再次检查版本」。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut4_03_schema_preview.jpg}}" alt="示例4步骤3：查看结构变更预览">
+              <figcaption>图 9-16（示例 4 · 步骤 3）「结构变更预览」窗口清晰列出待迁移字段及历史记录校验结果。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 点「保存结构」单事务迁移，回数据表验证</div>
+            <p>点蓝色 <strong>「保存结构」</strong> 按钮完成迁移，切回 <strong>「结果展示」</strong> 页。可以看到原有记录一行没少、数据完好无损，新字段已经出现在表头和左侧显示字段清单里，直接就能录入新值。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut4_04_migrated_grid.jpg}}" alt="示例4步骤4：迁移完成后返回数据表验证">
+              <figcaption>图 9-17（示例 4 · 步骤 4）结构迁移原子提交成功，切回结果表验证原有记录与新字段均正常就绪。</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <!-- 示例教学 5 -->
+        <div id="tut-5" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 5：高效侧边栏工作流（52px 图标轨、浮出菜单、调表序、换肤）</h3>
+            <span class="tutorial-tag">4 步 · 提效顺手操作</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>在字段特别多的宽表场景下，把左侧栏折成 52px 图标条腾出空间，用浮出菜单切表，把最常用的表排到最前面，最后切到护眼深色主题。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 折叠左侧栏进入 52px 紧凑图标轨</div>
+            <p>点顶栏最左上角的侧栏折叠图标，左侧栏平滑收成 52px 窄图标轨，右侧主表格瞬间多出约 150px 可视宽度，同时「数据表」图标右上角保留表总数小徽章。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut5_01_rail_collapsed.jpg}}" alt="示例5步骤1：折叠为 52px 紧凑图标轨">
+              <figcaption>图 9-18（示例 5 · 步骤 1）侧栏折叠成 52px 图标轨，宽表主区视野明显放大。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 悬停或点击图标轨弹出浮出式菜单</div>
+            <p>鼠标移到或点一下图标轨里的「数据表」图标，右侧自动弹出防裁切毛玻璃浮层，可以直接敲关键字搜表、点选切表；点第二个图标还能直接弹出「显示字段」浮层勾选列或定位列。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut5_02_flyout_tables.jpg}}" alt="示例5步骤2：打开浮出式数据表菜单">
+              <figcaption>图 9-19（示例 5 · 步骤 2）无需展开侧栏，通过浮出式菜单即可快速搜索与切换数据表。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 展开侧栏，用 6 点句柄或 Alt+↑/↓ 调整表序</div>
+            <p>点图标轨最底部的右箭头展开侧栏。鼠标停在表项上，左侧出现 6 点拖拽句柄 <code>⋮⋮</code>，按住拖到目标间隙会出现带圆点的蓝色插入线；也可以选中表列表直接按 <kbd>Alt</kbd>+<kbd>↑</kbd> 把 <code>96点有功计划曲线</code> 顶到第一位，顺序自动持久保存。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut5_03_reorder_tables.jpg}}" alt="示例5步骤3：拖拽句柄与键盘调整表顺序">
+              <figcaption>图 9-20（示例 5 · 步骤 3）通过 6 点句柄拖拽或 <kbd>Alt</kbd>+<kbd>↑</kbd> 将常用表置顶，左侧蓝色流光指示条自动同步跟随。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 打开顶栏调色盘，一键切深色科幻主题与多语言</div>
+            <p>点顶栏右侧的调色盘图标，上方可直接切 <code>中文 / English / Русский</code>，下方 14 套浅色与深色主题点哪套变哪套。夜间值班推荐选「星夜柔蓝」或「沧溟仙光」，对比清晰不刺眼。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut5_04_theme_switch.jpg}}" alt="示例5步骤4：切换深色主题与界面语言">
+              <figcaption>图 9-21（示例 5 · 步骤 4）打开外观与语言面板切换至「沧溟仙光」深色主题，全站界面与曲线配色同步适配。</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <!-- 示例教学 6 -->
+        <div id="tut-6" class="tutorial-box">
+          <div class="tutorial-head">
+            <h3>示例教学 6：配置实时采样点、做运维体检并查审计日志</h3>
+            <span class="tutorial-tag">4 步 · 监控与运维排障</span>
+          </div>
+          <p class="tutorial-goal"><strong>练习目标：</strong>给 1# 风机配一个 1 秒周期的实时采样点并观察底部趋势板，随后进入运维诊断页检查库状态，最后到日志页把刚才所有的操作记录都查出来。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 在「采样点定义」页点「+ 添加采样点」绑定测点</div>
+            <p>切到 <strong>「采样点定义」</strong> 页签，点蓝色 <strong>「+ 添加采样点」</strong>。在弹窗里用下拉框选数据表 <code>station_devices</code>、记录行 <code>101</code>、数值字段、曲线板显示选 <code>左轴显示</code>、采样周期选 <code>1s</code>、单位填 <code>kW</code>，点 <strong>「确定」</strong>。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut6_01_add_sample.jpg}}" alt="示例6步骤1：添加实时采样点配置">
+              <figcaption>图 9-22（示例 6 · 步骤 1）通过纯下拉选择绑定待监测的表、主键行、字段、坐标轴与采样周期。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 查看采样点列表并切到底部「采样」实时趋势板</div>
+            <p>添加后，上方列表实时显示采样点最新值和采样时间；点底部 <strong>「采样」</strong> 页签，就能看到滚动采样的趋势画布，上方自带放大、缩小、重置、导出 PNG 和导出 CSV 工具条。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut6_02_sample_list.jpg}}" alt="示例6步骤2：采样点列表与底部实时趋势板">
+              <figcaption>图 9-23（示例 6 · 步骤 2）采样点已激活生效，底部「采样」趋势板开始记录并展示实时数值点。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 切到「运维诊断」中心做全库健康与性能巡检</div>
+            <p>切到 <strong>「运维诊断」</strong> 页签，检查 <code>demo_ems.db</code> 状态为绿色「正常」，右侧查看上传暂存、快照、任务与审计日志占用空间；右下角可以看到刚才每次查询、迁移的精确请求/服务/界面毫秒耗时。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut6_03_ops_center.jpg}}" alt="示例6步骤3：运维诊断中心巡检">
+              <figcaption>图 9-24（示例 6 · 步骤 3）运维诊断中心集中展示库文件健康、存储策略、后台任务与接口耗时。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 切到底部「日志」页按条件检索全部操作痕迹</div>
+            <p>切回底部 <strong>「日志」</strong> 页签，刚才执行的「新建数据库」「添加表结构」「修改单元格」「结构迁移」「保存采样点配置」全部按时间倒序记录在案，包含操作类别、影响表名、执行结果和毫秒耗时，方便事后复盘追责。</p>
+            <figure class="shot">
+              <img src="{{IMG:tut6_04_audit_logs.jpg}}" alt="示例6步骤4：查询持久化审计日志">
+              <figcaption>图 9-25（示例 6 · 步骤 4）持久化审计日志清晰记录全部结构与数据变更流水，支持按日期、关键词和类别精准过滤。</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 10 章：REST API 与 Python SDK 常用示例
+           ===================================================================== -->
+      <section id="sec-api" class="chapter">
+        <h2><span class="sec-no">10</span> REST API 与 Python SDK 常用示例</h2>
+
+        <h3>10.1 常用 HTTP 接口速查</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>方法</th><th>路径</th><th>用途</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET</code></td><td><code>/manual</code></td><td>在线打开本软件说明书（HTML）</td></tr>
+              <tr><td><code>GET</code></td><td><code>/manual/download?format=html|pdf</code></td><td>以附件形式下载离线 HTML 或 A4 矢量 PDF 说明书</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/health</code></td><td>查看服务健康状态、SQLite 版本、WAL/FULL 持久化与目录配置</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/manage/workspaces</code></td><td>列举工作区所有子目录与数据库计数</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/manage/databases</code></td><td>列出当前目录下的 <code>.db</code> 文件清单</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/manage/tables?database=...</code></td><td>列出指定库的所有逻辑表、定义摘要与行数</td></tr>
+              <tr><td><code>POST</code></td><td><code>/api/manage/tables/{name}/sql?database=...</code></td><td>统一 SQL 查询与确认写入入口（支持分页、排序和 <code>compact</code>）</td></tr>
+              <tr><td><code>PUT</code></td><td><code>/api/manage/tables/{name}/cell-edits?database=...</code></td><td>单事务批量保存单元格修改与新增行（带主键和版本校验）</td></tr>
+              <tr><td><code>POST</code></td><td><code>/api/manage/tables/{name}/sql-export?database=...</code></td><td>导出最近一次成功 SQL 查询的全部结果（CSV / JSON）</td></tr>
+              <tr><td><code>GET / POST</code></td><td><code>/api/manage/tasks</code> · <code>/tasks/{id}/cancel</code></td><td>查询后台任务进度（长轮询 <code>wait=2</code>）或取消排队任务</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/manage/logs</code></td><td>分页检索按日落盘的持久化审计日志</td></tr>
+              <tr><td><code>GET / PUT / POST</code></td><td><code>/api/manage/receipt-maintenance</code></td><td>查看待同步回执、配置自动压缩天数或触发立即压缩</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.2 Python 程序直接调用示例</h3>
+        <pre><code># 示例 A：用 SQLite 引擎读写业务库（与 Web 管理终端完全共用同一套 .db）
+from core.sqlite_db import SQLiteDatabase
+
+db = SQLiteDatabase("./data", database_file="agc.db")
+curves = db.table("agc_device_curves")
+rows = curves.select({"dev_name": "交流风力发电机-24"}, order_by="point_id ASC", limit=96)
+print(f"读取到 {len(rows)} 个计划点")
+
+# 示例 B：用 File-Mapped mmap 引擎做微秒级本机 KV 热读与原子批量更新
+from core import FileMappedDatabase
+
+fmdb = FileMappedDatabase("./dat")
+users = fmdb.table("users")
+one = users.kv[1001]                           # 按主键 O(1) 直查
+with users.transaction() as batch:             # 多个更新打包进 1 个 WAL 帧同步提交
+    batch.update_by_pk(1001, {"age": 32})
+    batch.update_by_pk(1002, {"age": 28})</code></pre>
+      </section>
+
+      <!-- =====================================================================
+           第 11 章：常见问题与安全边界
+           ===================================================================== -->
+      <section id="sec-faq" class="chapter">
+        <h2><span class="sec-no">11</span> 常见问题与安全边界</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>碰到什么情况</th><th>为什么会这样</th><th>怎么处理</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>打开某张表弹出「发现未保存草稿」</strong></td>
+                <td>上次改完单元格或表结构忘了按 <kbd>Ctrl</kbd>+<kbd>S</kbd>，浏览器自动把草稿存在本地 IndexedDB 里防止丢数</td>
+                <td>还要的话点「恢复草稿」核对后再按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 提交；确定不要就点「删除草稿」</td>
+              </tr>
+              <tr>
+                <td><strong>点保存报 409 版本冲突</strong></td>
+                <td>你编辑期间，后台程序或其他浏览器页签已经把同一条记录改掉了</td>
+                <td>在冲突窗口里逐字段选「保留本地修改」或「采用服务器值」，点应用后再按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</td>
+              </tr>
+              <tr>
+                <td><strong>执行 SQL 写入被拦下或报错</strong></td>
+                <td>安全层禁止多语句拼接、<code>PRAGMA</code> 和 <code>DDL</code>；缺少确认表名或违背字段类型/主键约束都会回滚</td>
+                <td>每次只写一条 <code>INSERT / UPDATE / DELETE</code>，按提示输入表名确认；改表结构请走「表结构」页</td>
+              </tr>
+              <tr>
+                <td><strong>保存表结构提示「数据库繁忙」</strong></td>
+                <td>改表结构需要独占数据库级锁，此时可能有其他进程（如 SCADA/PAS）正在持锁写入</td>
+                <td>稍等外部批处理完成再重试；平时日常查改数据可以安全并发，不需要停外部程序</td>
+              </tr>
+              <tr>
+                <td><strong>特别大的 64 位整数主键会失真吗？</strong></td>
+                <td>浏览器 JS 原生数字超过 2<sup>53</sup>-1 会丢精度</td>
+                <td>不用担心，后端会自动把超大整数转成十进制字符串传给前端，改完原样提交，64 位精度零损失</td>
+              </tr>
+              <tr>
+                <td><strong>能不能直接把端口开给全公司局域网？</strong></td>
+                <td>当前版本定位是本机及受控运维终端，未内置账号密码和角色权限</td>
+                <td>如需跨机访问，务必在前面加一层带登录验证的反向代理（如 Nginx Basic Auth / 内网网关）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           第 12 章：项目总结
+           ===================================================================== -->
+      <section id="sec-summary" class="chapter">
+        <h2><span class="sec-no">12</span> 项目总结</h2>
+
+        <h3>12.1 这套软件真正解决了什么问题</h3>
+        <p>
+          回头看最初做 RTDB 的目标，现在已经完整落地成一套“底层够稳、界面顺手、部署省心”的工程工具链：
+        </p>
+        <ul>
+          <li><strong>底层数据稳得住：</strong>SQLite 默认 <code>WAL + synchronous=FULL</code>，File-Mapped 自带 CRC32 Redo WAL 与进程锁；Web 写操作有 409 乐观锁、单事务回执、IndexedDB 草稿和按日审计日志四道保险，现场改参数不再提心吊胆。</li>
+          <li><strong>日常调试省时间：</strong>免安装客户端，开浏览器就能管多目录多库；直接打开本地 E / Excel / CSV 文件、多行 SQL 收藏与执行计划、双轴曲线图上拖点改数、采样点实时盯盘，把过去要在三四个软件之间切来切去的活收进了一个页面。</li>
+          <li><strong>看得清、不费眼：</strong>52px 图标轨配浮出菜单、单列双行中英文名、拖拽排表序、超 6000 格自动虚拟滚动，再加上 14 套浅色/深色主题和中英俄三语，不管白天在办公室还是夜里在调度大厅都能顺手用。</li>
+        </ul>
+
+        <h3>12.2 刻意做出的边界与取舍</h3>
+        <p>
+          好用的工程软件一定要边界清楚，不能什么都硬塞。当前版本有几条明确的取舍，使用前心里有数即可：
+        </p>
+        <ul>
+          <li><strong>不做跨库 / 任意第三方陌生 SQLite 的万能工具：</strong>管理对象聚焦在带 RTDB 内置定义的 <code>.db</code> 库（含兼容 PAS/SCADA 的原生库），这样可以牢牢守住字段类型、联合主键、中文名和并发版本语义，不乱改外部陌生库。</li>
+          <li><strong>不引入重型前端构建框架与后端第三方 Web 框架：</strong>全套前后端坚持原生 HTML/CSS/JS 与 Python 标准库，牺牲了一点酷炫动画，但换来了“拷过去就能跑、十年后依然能直接改代码维护”的长期可靠性。</li>
+          <li><strong>不做内置多租户权限系统：</strong>安全边界放在“默认只绑本机 + 严格工作区沙箱 + 跨站拒绝”，需要远程多人共用时交由标准反向代理负责鉴权，架构干净不臃肿。</li>
+        </ul>
+
+        <h3>12.3 日常维护建议与后续方向</h3>
+        <ul>
+          <li><strong>日常维护建议：</strong>建议定期在「运维诊断」页点开整库快照做关键库备份，按磁盘情况设置审计日志保留天数（例如 90 天）并保持回执自动压缩（默认 7 天）开启；涉及生产库表结构迁移前，养成先点「预览」再点「保存结构」的好习惯。</li>
+          <li><strong>后续可演进方向：</strong>随着业务扩展，后续可按需补充跨表视图只读联查、更多电力标准文件格式（如 CIM/E 扩展块）一键校验导入，以及面向多机集群的只读/读写角色令牌接入。</li>
+        </ul>
+
+        <div class="doc-footer">
+          <span>RTDB 实时数据库与 Web 管理终端 · 软件说明书</span>
+          <span>内置 34 张真实运行截图（含 6 大示例教学 25 步全图解）· 支持离线 HTML 与 A4 矢量 PDF 下载</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const tocLinks = Array.from(document.querySelectorAll(".doc-toc a[href^='#']"));
+      const targets = tocLinks
+        .map((a) => ({ link: a, el: document.querySelector(a.getAttribute("href")) }))
+        .filter((item) => item.el);
+
+      if (targets.length && "IntersectionObserver" in window) {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              for (const item of targets) {
+                item.link.classList.toggle("is-active", item.el === entry.target);
+              }
+            }
+          },
+          { rootMargin: "-14% 0px -72% 0px", threshold: 0.01 }
+        );
+        for (const item of targets) observer.observe(item.el);
+      }
+
+      /* 离线双击本地 HTML 打开时：下载 HTML 保存本文件副本，下载 PDF 唤起浏览器打印另存为 PDF */
+      if (window.location.protocol === "file:") {
+        const htmlBtn = document.getElementById("btn-download-html");
+        const pdfBtn = document.getElementById("btn-download-pdf");
+        if (htmlBtn) {
+          htmlBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            const blob = new Blob(["<!doctype html>\n" + document.documentElement.outerHTML], {
+              type: "text/html;charset=utf-8"
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "RTDB软件说明书.html";
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          });
+        }
+        if (pdfBtn) {
+          pdfBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            window.print();
+          });
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

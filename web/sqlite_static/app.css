@@ -4690,6 +4690,44 @@ html.sidebar-collapsed .sidebar-full {
   text-align: left;
   cursor: pointer;
 }
+.flyout-item .table-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+  line-height: 1.25;
+}
+.flyout-item .table-name-chn,
+.flyout-item .table-name-eng {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flyout-item .table-name-eng {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.flyout-item .count {
+  flex: 0 0 auto;
+}
+a.topbar-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+a.topbar-link-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
 .flyout-item:hover {
   background: var(--bg-hover) !important;
 }

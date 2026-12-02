@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from .errors import APIError
 from .audit import status_for_exception
 from .efile_workspace import EFileSessionStore
+from .manual_docs import serve_manual_response
 from .sqlite_service import SQLiteManager, browser_value
 from .management import SQLiteManagement
 from .sample_points import SampleTrendRegistry, read_sample_points
@@ -333,6 +334,13 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == '/favicon.ico':
                 self.send_response(204); self.end_headers(); return
+            if path in ('/manual', '/docs/manual', '/manual.html'):
+                serve_manual_response(self, fmt='html', download=False); return
+            if path in ('/manual/download', '/docs/manual/download'):
+                fmt = query.get('format', ['html'])[0]
+                serve_manual_response(self, fmt=fmt, download=True); return
+            if path == '/manual.pdf':
+                serve_manual_response(self, fmt='pdf', download=False); return
             if path in ('/', '/index.html'):
                 self._static('index.html'); return
             if path.startswith('/static/'):

@@ -550,6 +550,18 @@ button, input, select, textarea { font: inherit; }
 #lang-select { min-width: 76px; }
 #theme-select { min-width: 106px; max-width: 164px; }
 .topbar-icon-btn { width: 28px; height: 28px; padding: 0; }
+a.topbar-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition);
+}
+a.topbar-link-btn:hover { background: var(--bg-hover); color: var(--accent); }
 
 .layout {
   display: grid;
