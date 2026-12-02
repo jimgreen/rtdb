@@ -31,7 +31,17 @@ const draftStore={
       tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('草稿事务中断'));
     }));this.queue=job;return job;
   },
-  put(value){this.cache.set(value.key,value);return this.mutate(store=>store.put(value));},
+  put(value){
+    const hadPrev=this.cache.has(value.key), prev=this.cache.get(value.key);
+    this.cache.set(value.key,value);
+    return this.mutate(store=>store.put(value)).catch(error=>{
+      if(this.cache.get(value.key)===value){
+        if(hadPrev)this.cache.set(value.key,prev);
+        else this.cache.delete(value.key);
+      }
+      throw error;
+    });
+  },
   async remove(key,revision){
     let removed=false;
     await this.mutate(store=>{const request=store.get(key);request.onsuccess=()=>{if(request.result&&(!revision||request.result.revision===revision)){store.delete(key);removed=true;}};});

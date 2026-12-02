@@ -2,19 +2,38 @@
 from contextlib import contextmanager, closing
 from contextvars import ContextVar
 import json
+import logging
 import sqlite3
 import time
 import threading
 import hashlib
 import uuid
+import weakref
 
 from .errors import APIError
 from .audit import _local_now, result_summary
 
+LOG = logging.getLogger(__name__)
 _current = ContextVar('web_write_operation', default=None)
 TABLE = 'rtdb_web_commits'
 _publish_guard = threading.Lock()
-_publish_locks = {}
+_publish_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
+class _PublishLock:
+    """支持弱引用的单库发布互斥锁，随发布结束自动回收，防止锁字典长期泄漏。"""
+    __slots__ = ('_lock', '__weakref__')
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._lock.release()
+        return False
 
 
 def _publish_lock_for(path):
@@ -22,7 +41,7 @@ def _publish_lock_for(path):
     with _publish_guard:
         lock = _publish_locks.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = _PublishLock()
             _publish_locks[key] = lock
         return lock
 
@@ -157,7 +176,8 @@ def publish(manager, ident=None, *, recovery=False, batch_size=200, max_bytes=2*
                 c.executemany(f'UPDATE {TABLE} SET delivered=1 WHERE id=?', [(ident,) for ident,_ in rows])
             more = bool(c.execute(f'SELECT 1 FROM {TABLE} WHERE delivered=0 LIMIT 1').fetchone()) if return_more else False
         return (True, more) if return_more else True
-    except Exception:
+    except Exception as error:
+        LOG.warning('同步审计回执失败 (%s): %s', getattr(manager, 'database_file', None), error)
         return (False, False) if return_more else False
 
 
@@ -213,11 +233,21 @@ class AuditDelivery:
                         archive_databases=sorted(set(self.archive_queue)|({self.archive_active} if self.archive_active else set())),
                         archive_errors=dict(self.archive_errors),batch_limit=200,batch_bytes=2*1024*1024)
 
-    def drain(self, timeout=5):
+    def _has_ready_work(self, now, database_file=None):
+        """仅检查当前就绪（未处于失败退避期）或正在投递的任务，防止出错无关库阻塞 drain。"""
+        if database_file is not None:
+            if self.active == database_file:
+                return True
+            return database_file in self.pending and self.retry_at.get(database_file, 0) <= now
+        if self.active is not None:
+            return True
+        return any(self.retry_at.get(name, 0) <= now for name in self.pending)
+
+    def drain(self, timeout=5, database_file=None):
         deadline=time.monotonic()+timeout
         with self.condition:
             self.condition.notify_all()
-            while self.pending or self.active:
+            while self._has_ready_work(time.monotonic(), database_file):
                 remaining=deadline-time.monotonic()
                 if remaining<=0:return False
                 self.condition.wait(remaining)

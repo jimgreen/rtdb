@@ -813,7 +813,7 @@ class SQLiteManagement:
             return self.manager.rebuild_from_embedded_definition(payload)
         if method == 'GET' and parts == ['logs']:
             delivery=getattr(self.manager,'audit_delivery',None)
-            if delivery:delivery.drain(2)
+            if delivery:delivery.drain(2, database_file=self.manager.database_file)
             try:
                 page = int(query.get('page', 1))
                 page_size = int(query.get('page_size', query.get('limit', 50)))

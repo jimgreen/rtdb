@@ -122,6 +122,7 @@ class OperationAuditLog:
         self.config_lock = self.config_path.with_name(self.config_path.name + ".lock")
         self.read_limit = max(1, int(read_limit))
         self._lock = threading.RLock()
+        self._config_cache = None
         self._last_cleanup_check = 0.0
         self._maybe_cleanup()
 
@@ -181,10 +182,28 @@ class OperationAuditLog:
         result["cleanup_interval_hours"] = _CLEANUP_INTERVAL_HOURS
         return result
 
+    def _config_stamp(self):
+        try:
+            info = self.config_path.stat()
+            return (True, info.st_mtime_ns, info.st_size)
+        except FileNotFoundError:
+            return (False, 0, 0)
+
     def config(self):
         try:
+            stamp = self._config_stamp()
+            with self._lock:
+                cached = self._config_cache
+                if cached is not None and cached[0] == stamp:
+                    return dict(cached[1])
             with self._lock, _locked(self.config_lock):
-                return self._read_config()
+                stamp = self._config_stamp()
+                cached = self._config_cache
+                if cached is not None and cached[0] == stamp:
+                    return dict(cached[1])
+                result = self._read_config()
+                self._config_cache = (self._config_stamp(), dict(result))
+                return result
         except Exception:
             return self._default_config()
 
@@ -192,6 +211,7 @@ class OperationAuditLog:
         temporary = self.config_path.with_name(f".{self.config_path.name}.{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary, self.config_path)
+        self._config_cache = (self._config_stamp(), dict(config))
 
     def set_retention(self, retention_days):
         days = self._validate_retention(retention_days)

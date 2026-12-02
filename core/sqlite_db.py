@@ -106,6 +106,11 @@ class SQLiteTable(MutableSequence):
         self._fields = {name: _quote_sql_name(name) if native else f'c{i}' for i, name in enumerate(self.columns)}
         self._row_order = ','.join(self._fields[name] for name in self.primary_keys) if native else '_pos'
         self._types = {c.eng_name: c.data_type.strip().lower() for c in definition.columns}
+        self._column_set = frozenset(self.columns)
+        self._pk_set = frozenset(self.primary_keys)
+        self._columns_by_name = {c.eng_name: c for c in definition.columns}
+        self._object_cols = frozenset(name for name, kind in self._types.items() if kind in _OBJECT)
+        self._has_defaults = any(c.default_value is not None for c in definition.columns)
         self._msgpack = None
         if any(kind in _OBJECT for kind in self._types.values()):
             try:
@@ -334,22 +339,85 @@ class SQLiteTable(MutableSequence):
     def _normalise_row(self, row, *, complete=False):
         if not isinstance(row, Mapping):
             raise TypeError('rows/patches must be mappings')
-        row = copy.deepcopy(dict(row))
-        unknown = set(row) - set(self.columns)
+        # 标量字段浅拷贝，仅对结构化（list/dict/object/json）列执行 deepcopy，避免宽表批量写入开销。
+        column_set = self._column_set
+        object_cols = self._object_cols
+        result = {}
+        unknown = None
+        for name, value in row.items():
+            if name not in column_set:
+                if unknown is None:
+                    unknown = {name}
+                else:
+                    unknown.add(name)
+                continue
+            if name in object_cols and value is not None:
+                result[name] = copy.deepcopy(value)
+            else:
+                result[name] = value
         if unknown:
             raise SchemaError(f'unknown columns: {unknown}')
         if complete:
-            row = self.definition.apply_defaults(row)
-            self.definition.validate_rows([row])
+            if self._has_defaults:
+                for column in self.definition.columns:
+                    if column.eng_name not in result and column.default_value is not None:
+                        default_val = column.default_value
+                        result[column.eng_name] = (
+                            copy.deepcopy(default_val)
+                            if isinstance(default_val, (dict, list))
+                            else default_val
+                        )
+            for pk in self.primary_keys:
+                if pk not in result or result[pk] is None:
+                    raise SchemaError(f'row 1: primary key {pk!r} is required')
             if not self.native:
-                row = {name: row.get(name) for name in self.columns}
-        for name, value in row.items():
-            if value is not None:
-                self.definition._validate_value(value, self.definition.column(name), 1)
-            elif name in self.primary_keys:
-                raise SchemaError(f'primary key {name} cannot be null')
-            self._encode(name, value)
-        return row
+                for name in self.columns:
+                    result.setdefault(name, None)
+        # 单遍完成类型、非空主键与 SQLite 范围校验，消除 validate_rows 与 _validate_value 双重冗余扫描。
+        validate_value = self.definition._validate_value
+        columns_by_name = self._columns_by_name
+        pk_set = self._pk_set
+        types = self._types
+        for name, value in result.items():
+            if value is None:
+                if name in pk_set:
+                    raise SchemaError(f'primary key {name} cannot be null')
+                continue
+            validate_value(value, columns_by_name[name], 1)
+            kind = types[name]
+            if kind in _INT:
+                if not -(2**63) <= value < 2**63:
+                    raise SchemaError(f'{name}: integer outside SQLite signed 64-bit range')
+            elif kind in _FLOAT:
+                if not math.isfinite(float(value)):
+                    raise SchemaError(f'{name}: non-finite number')
+            elif kind in _BLOB:
+                if not isinstance(value, (bytes, bytearray)):
+                    raise SchemaError(f'{name}: expected a SQLite BLOB')
+            elif kind in _OBJECT:
+                self._encode(name, value)
+            elif isinstance(value, float) and not math.isfinite(value):
+                raise SchemaError(f'{name}: non-finite number')
+            if name in pk_set:
+                try:
+                    hash(value)
+                except TypeError as exc:
+                    raise SchemaError('row 1: primary-key values must be hashable') from exc
+        return result
+
+    def _validate_unique_keys(self, rows):
+        """批量写入时仅校验主键唯一性（单行字段合法性已由 _normalise_row 单遍完成）。"""
+        seen = set()
+        pks = self.primary_keys
+        for row_number, item in enumerate(rows, start=1):
+            key = tuple(item.get(name) for name in pks)
+            try:
+                duplicate = key in seen
+                seen.add(key)
+            except TypeError as exc:
+                raise SchemaError(f'row {row_number}: primary-key values must be hashable') from exc
+            if duplicate:
+                raise SchemaError(f'row {row_number}: duplicate primary key {key!r}')
 
     def _decode(self, record, fields=None):
         if self.native:
@@ -613,7 +681,7 @@ class SQLiteTable(MutableSequence):
 
     def insert_many(self, rows):
         rows = [self._normalise_row(row, complete=True) for row in rows]
-        self.definition.validate_rows(rows)
+        self._validate_unique_keys(rows)
         return self._write(lambda c: self._insert(c, rows)) if rows else 0
 
     def insert_one(self, row):
@@ -726,7 +794,7 @@ class SQLiteTable(MutableSequence):
             rows = self._select(c)
             result = callback(rows, list(self.columns))
             rows = [self._normalise_row(r, complete=True) for r in rows]
-            self.definition.validate_rows(rows)
+            self._validate_unique_keys(rows)
             c.execute(f'DELETE FROM {self._data_sql}')
             self._insert(c, rows)
             return copy.deepcopy(result)
@@ -909,6 +977,34 @@ class SQLiteTableKeyValue(MutableMapping):
                     row = self.table._decode(record)
                     values = tuple(row[k] for k in self.key_columns)
                     key = requested[values[0] if width == 1 else values]
+                    if key in result:
+                        raise ValueError('key is not unique')
+                    result[key] = row
+            return {k: result[k] for k in keys if k in result}
+        if (self.table.native
+                and len(keys) > 1
+                and all(self.table._types.get(col) not in _OBJECT | _BLOB for col in self.key_columns)
+                and all(q is not None and all(v is not None and not isinstance(v, bool) for v in w.values())
+                        for q, w in zip(conditions, wheres))):
+            # 原生表使用分块 IS 匹配批量查询，与逐条 _select(c, where) 的类型语义完全等价并大幅减少 SQL 往返。
+            valid = [(k, tuple(w.values())) for k, w, q in zip(keys, wheres, conditions) if q[0] != '0']
+            requested = {k: k for k in keys}
+            width = len(self.key_columns)
+            chunk_size = max(1, min(100, 900 // width))
+            key_fields = [self.table._fields[k] for k in self.key_columns]
+            term_sql = '(' + ' AND '.join(f'{field} IS ?' for field in key_fields) + ')'
+            projection = ','.join(self.table._fields.values())
+            for start in range(0, len(valid), chunk_size):
+                chunk = valid[start:start + chunk_size]
+                where_sql = ' OR '.join(term_sql for _ in chunk)
+                args = [v for _key, values in chunk for v in values]
+                for record in c.execute(f'SELECT {projection} FROM {self.table._data_sql} WHERE {where_sql}', args):
+                    row = self.table._decode(record)
+                    values = tuple(row[k] for k in self.key_columns)
+                    lookup_key = values[0] if width == 1 else values
+                    if lookup_key not in requested:
+                        continue
+                    key = requested[lookup_key]
                     if key in result:
                         raise ValueError('key is not unique')
                     result[key] = row
@@ -1112,7 +1208,7 @@ def _prepare_writer_operation(table, operation, payload):
     """Validate before the write lock; return a callback used once, never retried."""
     if operation == 'insert':
         rows = [table._normalise_row(row, complete=True) for row in payload]
-        table.definition.validate_rows(rows)
+        table._validate_unique_keys(rows)
         return lambda c: table._insert(c, rows)
     if operation in ('update', 'delete'):
         if operation == 'update':

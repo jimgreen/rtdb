@@ -9,8 +9,9 @@ const virtualGrid={
     offsets[0] = 0;
     for (let i = 0; i < columns.length; i++) {
       const col = columns[i];
-      const key = `${tableName}::${col.eng_name}`;
-      const w = Number(saved[key]) || this.columnWidth;
+      const scopedKey = typeof window.columnWidthKey === 'function' ? window.columnWidthKey(tableName, col.eng_name) : null;
+      const savedW = (scopedKey && saved[scopedKey]) || saved[`${tableName}::${col.eng_name}`] || saved[`${tableName}:${col.eng_name}`];
+      const w = Number(savedW) || this.columnWidth;
       widths[i] = w;
       offsets[i + 1] = offsets[i] + w;
     }

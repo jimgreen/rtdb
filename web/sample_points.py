@@ -37,6 +37,7 @@ MAX_RETENTION_POINTS = 100000
 MAX_RESULTS = 7200
 _PRUNE_INTERVAL = 30.0
 _VACUUM_PAGES = 16
+_MISSING_DB_MAX_STREAK = 3
 _APPLICATION_ID = 0x52544442  # ASCII 'RTDB'
 _COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 _STEP_CHOICES = (0, 5, 15, 30, 60)
@@ -489,6 +490,9 @@ class SampleTrendHistory:
         self._revision = self._compute_revision(self._settings)
         self._last_vacuum = 0.0
         self._next_due: dict[str, float] = {}
+        self._point_counts: dict[str, int] = {}
+        self._counts_loaded = False
+        self._missing_db_streak = 0
 
         self._open_storage()
         if self._settings['series']:
@@ -604,13 +608,14 @@ class SampleTrendHistory:
             conn.commit()
 
     def _reset_schedule_locked(self, now: float | None = None) -> None:
-        now = time.time() if now is None else now
+        # 调度排期统一使用单调时钟，防止系统校时回拨导致采样线程长时间停采。
+        now = time.monotonic() if now is None else now
         next_due: dict[str, float] = {}
         for item in self._settings['series']:
             pkey = item['key']
             interval = max(1, int(item.get('interval_seconds', DEFAULT_INTERVAL_SECONDS)))
             existing = self._next_due.get(pkey)
-            # 保留尚未到期且周期合理的已有排期；新点或修改周期后立即重新对齐网格
+            # 保留尚未到期且周期合理的已有排期；新点或修改周期后立即重新排期
             aligned = (math.floor(now / interval) + 1) * interval
             if existing is not None and now < existing <= now + interval + 0.5:
                 next_due[pkey] = existing
@@ -634,7 +639,45 @@ class SampleTrendHistory:
         with self._lock:
             return (not self._closed) and bool(self._settings['series'])
 
-    def _prune_points_locked(self, items: list[dict], *, cleanup_orphans: bool = False) -> bool:
+    def _source_db_missing(self) -> bool:
+        filename = getattr(self._manager, 'database_file', None)
+        if not filename:
+            return False
+        try:
+            return not (self._manager.data_dir / filename).is_file()
+        except OSError:
+            return False
+
+    def _refresh_counts_locked(self, keys: list[str] | None = None) -> None:
+        if self._closed or self._conn is None:
+            return
+        target_keys = keys if keys is not None else [item['key'] for item in self._settings['series']]
+        if not target_keys:
+            self._point_counts.clear()
+            self._counts_loaded = True
+            return
+        placeholders = ','.join('?' for _ in target_keys)
+        fresh = {pkey: 0 for pkey in target_keys}
+        for pkey, cnt in self._conn.execute(
+            f'SELECT point_key, COUNT(*) FROM trend_point_sample '
+            f'WHERE point_key IN ({placeholders}) GROUP BY point_key',
+            target_keys,
+        ).fetchall():
+            fresh[str(pkey)] = int(cnt)
+        if keys is None:
+            self._point_counts = fresh
+            self._counts_loaded = True
+        else:
+            self._point_counts.update(fresh)
+
+    def _prune_points_locked(
+        self,
+        items: list[dict],
+        *,
+        cleanup_orphans: bool = False,
+        refresh_counts: bool = False,
+        commit: bool = True,
+    ) -> bool:
         if self._closed or self._conn is None:
             return False
         deleted_any = False
@@ -650,25 +693,41 @@ class SampleTrendHistory:
                 cur = self._conn.execute('DELETE FROM trend_point_sample')
             if cur.rowcount and cur.rowcount > 0:
                 deleted_any = True
+            active_set = set(active_keys)
+            for stale_key in list(self._point_counts):
+                if stale_key not in active_set:
+                    self._point_counts.pop(stale_key, None)
 
+        if refresh_counts or not self._counts_loaded:
+            self._refresh_counts_locked([item['key'] for item in items])
+            self._counts_loaded = True
+
+        # 基于点数差值的 O(excess) 裁剪：直接删除最旧 excess 条，避免 O(keep) 的大 OFFSET 扫描。
         for item in items:
             pkey = item['key']
             keep = max(MIN_RETENTION_POINTS, int(item.get('retention_points', DEFAULT_RETENTION_POINTS)))
-            cutoff_row = self._conn.execute(
-                'SELECT time_ms FROM trend_point_sample '
-                'WHERE point_key = ? ORDER BY time_ms DESC LIMIT 1 OFFSET ?',
-                (pkey, keep - 1),
-            ).fetchone()
-            if cutoff_row is not None:
+            count = self._point_counts.get(pkey)
+            if count is None:
+                count = int(self._conn.execute(
+                    'SELECT COUNT(*) FROM trend_point_sample WHERE point_key = ?',
+                    (pkey,),
+                ).fetchone()[0])
+                self._point_counts[pkey] = count
+            excess = count - keep
+            if excess > 0:
                 cur = self._conn.execute(
-                    'DELETE FROM trend_point_sample WHERE point_key = ? AND time_ms < ?',
-                    (pkey, cutoff_row[0]),
+                    'DELETE FROM trend_point_sample WHERE point_key = ? AND time_ms IN ('
+                    'SELECT time_ms FROM trend_point_sample WHERE point_key = ? ORDER BY time_ms ASC LIMIT ?)',
+                    (pkey, pkey, excess),
                 )
-                if cur.rowcount and cur.rowcount > 0:
+                removed = cur.rowcount if (cur.rowcount and cur.rowcount > 0) else 0
+                if removed > 0:
                     deleted_any = True
+                    self._point_counts[pkey] = max(0, count - removed)
 
-        if deleted_any:
+        if commit and deleted_any:
             self._conn.commit()
+        if deleted_any:
             now_mono = time.monotonic()
             if (now_mono - self._last_vacuum) >= _PRUNE_INTERVAL:
                 self._last_vacuum = now_mono
@@ -685,6 +744,7 @@ class SampleTrendHistory:
         readings = read_sample_points(self._manager, points)
         sample_ms = _utc_ms()
         rows_to_insert = []
+        inserted_keys: list[str] = []
         for item in items:
             pkey = item['key']
             reading = readings.get(pkey)
@@ -698,6 +758,7 @@ class SampleTrendHistory:
                 1 if reading['valid'] else 0,
                 1 if reading['found'] else 0,
             ))
+            inserted_keys.append(pkey)
         if not rows_to_insert:
             return
 
@@ -705,26 +766,48 @@ class SampleTrendHistory:
             if self._closed or self._conn is None:
                 return
             try:
+                if not self._counts_loaded:
+                    self._refresh_counts_locked()
+                # 单次事务内完成批量写入与超限裁剪，减少刷盘次数并保持一致性。
                 self._conn.executemany(
                     'INSERT OR REPLACE INTO trend_point_sample '
                     '(point_key, time_ms, value, quality, ok, found) VALUES (?, ?, ?, ?, ?, ?)',
                     rows_to_insert,
                 )
+                for pkey in inserted_keys:
+                    self._point_counts[pkey] = self._point_counts.get(pkey, 0) + 1
+                self._prune_points_locked(items, cleanup_orphans=False, refresh_counts=False, commit=False)
                 self._conn.commit()
-                self._prune_points_locked(items, cleanup_orphans=False)
             except sqlite3.Error as error:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                self._counts_loaded = False
                 LOG.warning('写入采样样本失败 (%s): %s', self.db_key, error)
+
+    def _close_storage_locked(self) -> None:
+        conn = self._conn
+        self._conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._file_lock.release()
 
     def _run(self) -> None:
         while not self._stop.is_set():
             with self._lock:
+                if self._closed:
+                    return
                 series = copy.deepcopy(self._settings['series'])
                 if not series:
                     self._next_due.clear()
                     wait_seconds = 30.0
                     due_items: list[dict] = []
                 else:
-                    now = time.time()
+                    now = time.monotonic()
                     if set(self._next_due) != {item['key'] for item in series}:
                         self._reset_schedule_locked(now)
                     due_items = []
@@ -743,10 +826,22 @@ class SampleTrendHistory:
                     wait_seconds = max(0.05, nearest - now) if math.isfinite(nearest) else 1.0
 
             if due_items:
-                try:
-                    self._sample_items(due_items)
-                except Exception as error:
-                    LOG.warning('后台定时采样异常 (%s): %s', self.db_key, error)
+                if self._source_db_missing():
+                    self._missing_db_streak += 1
+                    if self._missing_db_streak >= _MISSING_DB_MAX_STREAK:
+                        LOG.warning('源数据库文件连续 %d 次不存在，自动停止采样并关闭侧库：%s', self._missing_db_streak, self.db_key)
+                        with self._lock:
+                            self._closed = True
+                            self._stop.set()
+                            self._next_due.clear()
+                            self._close_storage_locked()
+                        return
+                else:
+                    self._missing_db_streak = 0
+                    try:
+                        self._sample_items(due_items)
+                    except Exception as error:
+                        LOG.warning('后台定时采样异常 (%s): %s', self.db_key, error)
                 continue
 
             self._wakeup.wait(timeout=wait_seconds)
@@ -765,6 +860,7 @@ class SampleTrendHistory:
             active_keys = [item['key'] for item in series]
             point_counts: dict[str, int] = {pkey: 0 for pkey in active_keys}
             slots_by_time: dict[int, dict] = {}
+            already_downsampled = False
 
             if active_keys:
                 placeholders = ','.join('?' for _ in active_keys)
@@ -774,28 +870,89 @@ class SampleTrendHistory:
                     active_keys,
                 ).fetchall():
                     point_counts[str(pkey)] = int(cnt)
+                self._point_counts.update(point_counts)
+                self._counts_loaded = True
 
-                rows = self._conn.execute(
-                    f'SELECT time_ms, point_key, value, quality, ok, found '
-                    f'FROM trend_point_sample '
-                    f'WHERE point_key IN ({placeholders}) AND time_ms > ? '
-                    f'ORDER BY time_ms ASC',
+                total_slots = int(self._conn.execute(
+                    f'SELECT COUNT(DISTINCT time_ms) FROM trend_point_sample '
+                    f'WHERE point_key IN ({placeholders}) AND time_ms > ?',
                     (*active_keys, after_ms),
-                ).fetchall()
-                for ts, pkey, val, qual, ok_flag, found_flag in rows:
-                    slot = slots_by_time.get(ts)
-                    if slot is None:
-                        slot = {}
-                        slots_by_time[ts] = slot
-                    slot[pkey] = {
-                        'v': val,
-                        'q': int(qual),
-                        'ok': bool(ok_flag),
-                        'f': bool(found_flag),
-                    }
+                ).fetchone()[0])
+
+                if total_slots > MAX_RESULTS:
+                    # 样本量超过展示上限时先流式等距抽样目标时间戳，再仅查询选中时间槽，避免百万级样本全量拉入内存。
+                    step = (total_slots - 1) / (MAX_RESULTS - 1)
+                    target_indices = [round(i * step) for i in range(MAX_RESULTS)]
+                    target_indices[-1] = total_slots - 1
+                    target_indices = list(dict.fromkeys(target_indices))
+                    selected_times: list[int] = []
+                    cursor = self._conn.execute(
+                        f'SELECT DISTINCT time_ms FROM trend_point_sample '
+                        f'WHERE point_key IN ({placeholders}) AND time_ms > ? '
+                        f'ORDER BY time_ms ASC',
+                        (*active_keys, after_ms),
+                    )
+                    pos = 0
+                    want_pos = 0
+                    total_want = len(target_indices)
+                    try:
+                        while want_pos < total_want:
+                            batch = cursor.fetchmany(2048)
+                            if not batch:
+                                break
+                            batch_end = pos + len(batch)
+                            while want_pos < total_want and target_indices[want_pos] < batch_end:
+                                selected_times.append(int(batch[target_indices[want_pos] - pos][0]))
+                                want_pos += 1
+                            pos = batch_end
+                    finally:
+                        cursor.close()
+
+                    chunk_limit = max(1, 900 - len(active_keys))
+                    for start in range(0, len(selected_times), chunk_limit):
+                        chunk = selected_times[start:start + chunk_limit]
+                        ts_placeholders = ','.join('?' for _ in chunk)
+                        for ts, pkey, val, qual, ok_flag, found_flag in self._conn.execute(
+                            f'SELECT time_ms, point_key, value, quality, ok, found '
+                            f'FROM trend_point_sample '
+                            f'WHERE point_key IN ({placeholders}) AND time_ms IN ({ts_placeholders}) '
+                            f'ORDER BY time_ms ASC',
+                            (*active_keys, *chunk),
+                        ):
+                            slot = slots_by_time.get(ts)
+                            if slot is None:
+                                slot = {}
+                                slots_by_time[ts] = slot
+                            slot[pkey] = {
+                                'v': val,
+                                'q': int(qual),
+                                'ok': bool(ok_flag),
+                                'f': bool(found_flag),
+                            }
+                    already_downsampled = True
+                elif total_slots > 0:
+                    rows = self._conn.execute(
+                        f'SELECT time_ms, point_key, value, quality, ok, found '
+                        f'FROM trend_point_sample '
+                        f'WHERE point_key IN ({placeholders}) AND time_ms > ? '
+                        f'ORDER BY time_ms ASC',
+                        (*active_keys, after_ms),
+                    ).fetchall()
+                    for ts, pkey, val, qual, ok_flag, found_flag in rows:
+                        slot = slots_by_time.get(ts)
+                        if slot is None:
+                            slot = {}
+                            slots_by_time[ts] = slot
+                        slot[pkey] = {
+                            'v': val,
+                            'q': int(qual),
+                            'ok': bool(ok_flag),
+                            'f': bool(found_flag),
+                        }
 
         samples = [{'time_ms': ts, 'samples': slots_by_time[ts]} for ts in sorted(slots_by_time)]
-        samples = _downsample(samples, MAX_RESULTS)
+        if not already_downsampled:
+            samples = _downsample(samples, MAX_RESULTS)
         return {
             'database': self.db_key if self.db_key != '__default__' else None,
             'settings': settings,
@@ -829,8 +986,8 @@ class SampleTrendHistory:
             self._conn.commit()
             self._settings = validated
             self._revision = new_revision
-            # 清理已移除点并按新留存点数裁剪现有点
-            self._prune_points_locked(validated['series'], cleanup_orphans=True)
+            # 清理已移除点并按新留存点数精确刷新计数与裁剪现有点
+            self._prune_points_locked(validated['series'], cleanup_orphans=True, refresh_counts=True, commit=True)
 
             # 新加入的采样点立刻采集首帧；如果原本没有任何样本，也立即采一帧
             added_items = [item for item in validated['series'] if item['key'] not in old_keys]
@@ -858,14 +1015,7 @@ class SampleTrendHistory:
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
         with self._lock:
-            conn = self._conn
-            self._conn = None
-            if conn is not None:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-            self._file_lock.release()
+            self._close_storage_locked()
 
 
 class SampleTrendRegistry:
@@ -889,11 +1039,26 @@ class SampleTrendRegistry:
                 raise APIError(503, '采样注册表已关闭')
             existing = self._histories.get(db_key)
             if existing is not None:
-                return existing
+                if not existing._closed:
+                    return existing
+                self._histories.pop(db_key, None)
             scoped_manager = copy.copy(manager)
             history = SampleTrendHistory(scoped_manager, db_key, self._storage_path(db_key))
             self._histories[db_key] = history
             return history
+
+    def close_database(self, filename: str | None) -> bool:
+        """在删库或换库时关闭并移除对应数据库的后台采样器与侧库连接。"""
+        db_key = filename or '__default__'
+        with self._lock:
+            history = self._histories.pop(db_key, None)
+        if history is None:
+            return False
+        try:
+            history.close()
+        except Exception:
+            pass
+        return True
 
     def has_active_samplers(self) -> bool:
         with self._lock:

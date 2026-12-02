@@ -722,6 +722,7 @@ class LocalFileSession:
     csv_delimiter: str = ','
     created_at: float = field(default_factory=time.time)
     last_access: float = field(default_factory=time.time)
+    in_flight: int = 0
     _is_efile_session: bool = True
 
     def summary(self) -> dict:
@@ -777,6 +778,23 @@ class EFileSessionStore:
             session.last_access = time.time()
             return session
 
+    def acquire(self, session_id: str) -> LocalFileSession:
+        """获取本地文件会话并增加活跃请求引用计数，防止并发淘汰关闭。"""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                raise APIError(404, '本地文件会话不存在或已关闭，请重新打开文件')
+            session.in_flight += 1
+            session.last_access = time.time()
+            return session
+
+    def release(self, session: LocalFileSession | None) -> None:
+        """释放本地文件会话的活跃请求引用计数。"""
+        if session is None:
+            return
+        with self._lock:
+            session.in_flight = session.in_flight - 1 if session.in_flight > 0 else 0
+
     def close_session(self, session_id: str) -> bool:
         with self._lock:
             session = self._sessions.pop(session_id, None)
@@ -794,17 +812,42 @@ class EFileSessionStore:
         if self.base_dir.is_dir():
             shutil.rmtree(self.base_dir, ignore_errors=True)
 
-    def _evict_if_needed(self):
+    @staticmethod
+    def _is_session_idle(session: LocalFileSession) -> bool:
+        if session.in_flight > 0:
+            return False
+        if session.sample_trends.has_active_samplers():
+            return False
+        with session.tasks.lock:
+            if session.tasks.running_databases or session.tasks.queues:
+                return False
+        with session.audit_delivery.condition:
+            if (session.audit_delivery.pending or session.audit_delivery.active
+                    or session.audit_delivery.archive_queue or session.audit_delivery.archive_active):
+                return False
+        return True
+
+    def _evict_if_needed(self) -> list[LocalFileSession]:
+        """在持锁状态下仅挑选并移出空闲会话，由调用方在锁外执行关闭回收。"""
+        victims: list[LocalFileSession] = []
         while len(self._sessions) >= self.max_sessions:
-            oldest_id = min(self._sessions, key=lambda sid: self._sessions[sid].last_access)
-            victim = self._sessions.pop(oldest_id)
-            victim.close()
+            idle_ids = [sid for sid, sess in self._sessions.items() if self._is_session_idle(sess)]
+            if not idle_ids:
+                raise APIError(503, f'已打开 {self.max_sessions} 个活跃本地文件会话，请关闭部分会话或稍后重试')
+            oldest_id = min(idle_ids, key=lambda sid: self._sessions[sid].last_access)
+            victims.append(self._sessions.pop(oldest_id))
+        return victims
 
     def create(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise APIError(400, '请求体必须是 JSON 对象')
         raw_filename = str(payload.get('filename') or 'untitled.e').strip()
-        filename = Path(raw_filename).name or 'untitled.e'
+        # 清洗控制字符、引号与路径分隔符，防止响应头注入或异常路径落地。
+        clean_filename = re.sub(r'[\r\n\x00-\x1f"\\]+', '', raw_filename)
+        clean_filename = clean_filename.replace('/', '_').replace('\\', '_').strip()
+        filename = Path(clean_filename).name.strip() if clean_filename else ''
+        if not filename or filename in ('.', '..'):
+            filename = 'untitled.e'
 
         raw_bytes: bytes | None = None
         if isinstance(payload.get('content'), str) and payload.get('content'):
@@ -926,6 +969,12 @@ class EFileSessionStore:
         data_dir.mkdir(parents=True, exist_ok=True)
         schema_dir.mkdir(parents=True, exist_ok=True)
 
+        root_manager = None
+        tasks = None
+        audit_delivery = None
+        sample_trends = None
+        victims: list[LocalFileSession] = []
+        registered = False
         try:
             document = {
                 'database': {'eng_name': SESSION_DB_STEM, 'chn_name': filename},
@@ -973,13 +1022,28 @@ class EFileSessionStore:
                 efile_newline=efile_newline,
                 csv_delimiter=csv_delimiter,
             )
+            summary = session.summary()
             with self._lock:
-                self._evict_if_needed()
+                victims = self._evict_if_needed()
                 self._sessions[session_id] = session
-            return session.summary()
+                registered = True
         except BaseException:
-            shutil.rmtree(root_dir, ignore_errors=True)
+            if not registered:
+                for resource in (sample_trends, audit_delivery, tasks, root_manager):
+                    if resource is not None:
+                        try:
+                            resource.close()
+                        except Exception:
+                            pass
+                shutil.rmtree(root_dir, ignore_errors=True)
             raise
+        # 在释放会话池锁后再关闭被淘汰的空闲会话，避免磁盘 IO / 线程 join 阻塞并发请求。
+        for victim in victims:
+            try:
+                victim.close()
+            except Exception:
+                pass
+        return summary
 
     @staticmethod
     def _ensure_grouped_layout(db_path: Path, single_def: dict, db_label: str):
@@ -1036,7 +1100,13 @@ class EFileSessionStore:
 
     def export_file(self, session_id: str, *, target_encoding: str | None = None, target_kind: str | None = None, target_table: str | None = None) -> dict:
         """将会话当前所有表无损序列化为目标格式（E 文件 / .xlsx / .xls / .csv）。"""
-        session = self.get(session_id)
+        session = self.acquire(session_id)
+        try:
+            return self._export_session(session, target_encoding=target_encoding, target_kind=target_kind, target_table=target_table)
+        finally:
+            self.release(session)
+
+    def _export_session(self, session: LocalFileSession, *, target_encoding: str | None = None, target_kind: str | None = None, target_table: str | None = None) -> dict:
         tables = self._collect_latest_tables(session)
         kind = target_kind if target_kind in ('e', 'xlsx', 'xls', 'csv') else session.kind
 

@@ -27,7 +27,7 @@ window.rtdbOpsCenter = (function () {
 
   let host = null;
   let active = false;
-  let loading = false;
+  let reqSeq = 0;
 
   function renderDatabases(filesPayload) {
     const tbody = el("ops-db-body");
@@ -274,8 +274,8 @@ window.rtdbOpsCenter = (function () {
   }
 
   async function refresh() {
-    if (!host || loading) return;
-    loading = true;
+    if (!host) return;
+    const seq = ++reqSeq;
     const errEl = el("ops-error");
     if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
     const dbEl = el("ops-metric-current");
@@ -291,19 +291,26 @@ window.rtdbOpsCenter = (function () {
         host.request("tasks"),
         currentDb ? host.request("receipt-maintenance") : Promise.resolve(null)
       ]);
+      if (seq !== reqSeq) return;
       renderDatabases(filesRes.status === "fulfilled" ? filesRes.value : null);
       renderStorageAndReceipts(
         storageRes.status === "fulfilled" ? storageRes.value : null,
         receiptRes.status === "fulfilled" ? receiptRes.value : null
       );
       renderTasks(tasksRes.status === "fulfilled" ? tasksRes.value : null);
+      const errors = [filesRes, storageRes, tasksRes, receiptRes]
+        .filter((res) => res.status === "rejected")
+        .map((res) => res.reason?.message || String(res.reason || "请求失败"));
+      if (errors.length && errEl) {
+        errEl.textContent = [...new Set(errors)].join("；");
+        errEl.hidden = false;
+      }
     } catch (error) {
+      if (seq !== reqSeq) return;
       if (errEl) {
         errEl.textContent = error.message || String(error);
         errEl.hidden = false;
       }
-    } finally {
-      loading = false;
     }
   }
 

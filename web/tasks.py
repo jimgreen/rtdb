@@ -149,13 +149,15 @@ class TaskRegistry:
     def submit(self, management, method, parts, query, payload, request_id=None):
         if not background_allowed(method, parts):
             raise APIError(400, '该操作不支持后台任务')
+        ident=request_id or uuid.uuid4().hex
+        if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):
+            raise APIError(400,'无效的请求编号')
+        # 将 SHA256 指纹计算与负载深拷贝移至加锁前，降低全局任务锁持有时间。
+        signature=request_fingerprint(management.manager.database_file,method,parts,query,payload)
+        payload_copy=copy.deepcopy(payload)
         from .storage_maintenance import fence
         with fence(management.manager), self.lock:
             if self.closing: raise APIError(503,'服务正在关闭，请稍后重试')
-            ident=request_id or uuid.uuid4().hex
-            if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):
-                raise APIError(400,'无效的请求编号')
-            signature=request_fingerprint(management.manager.database_file,method,parts,query,payload)
             existing=self.tasks.get(ident)
             receipt=self.store.get(ident) if self.store else None
             if existing or receipt:
@@ -183,7 +185,7 @@ class TaskRegistry:
             task['changed']=threading.Condition(task['lock'])
             persist(task,True)
             self.tasks[ident] = task
-            self.queues.setdefault(task['database'],deque()).append((task,management,method,parts,query,copy.deepcopy(payload)))
+            self.queues.setdefault(task['database'],deque()).append((task,management,method,parts,query,payload_copy))
             self._schedule()
             return self.get(ident, task['database'])
 
@@ -268,7 +270,14 @@ class TaskRegistry:
 
     def recent(self):
         with self.lock:
-            stored=self.store.recent() if self.store else [snapshot(t) for t in reversed(self.tasks.values())]
+            if self.store:
+                stored = self.store.recent()
+            else:
+                tasks = list(reversed(self.tasks.values()))
+                stored = []
+                for t in tasks:
+                    with t['lock']:
+                        stored.append(snapshot(t))
             return [{k:v for k,v in task.items() if k!='result'} for task in stored]
 
     def wait_initial(self, ident, database, timeout=.03):

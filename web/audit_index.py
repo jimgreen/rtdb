@@ -31,31 +31,30 @@ class AuditIndex:
 
     @classmethod
     def _schema(cls, connection):
-        connection.executescript('''
-            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-        ''')
+        # 逐条 execute 而非 executescript，确保全流程保持在调用方 BEGIN IMMEDIATE 事务内。
+        connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
         ver = connection.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()
         if ver != (cls._SCHEMA_VERSION,):
-            connection.executescript('''
-                DROP TABLE IF EXISTS entries;
-                DROP TABLE IF EXISTS sources;
-            ''')
+            connection.execute('DROP TABLE IF EXISTS entries')
+            connection.execute('DROP TABLE IF EXISTS sources')
             connection.execute("INSERT OR REPLACE INTO settings VALUES ('schema_version',?)", (cls._SCHEMA_VERSION,))
-        connection.executescript('''
-            CREATE TABLE IF NOT EXISTS sources (
-                source TEXT PRIMARY KEY, identity TEXT, size INTEGER, mtime INTEGER,
-                offset INTEGER, tail BLOB);
-            CREATE TABLE IF NOT EXISTS entries (
-                source TEXT NOT NULL REFERENCES sources(source) ON DELETE CASCADE,
-                position INTEGER NOT NULL, record_date TEXT, category TEXT, status TEXT,
-                table_name TEXT, operation TEXT, payload TEXT,
-                PRIMARY KEY(source, position));
-            CREATE INDEX IF NOT EXISTS entries_date ON entries(record_date, source, position);
-            CREATE INDEX IF NOT EXISTS entries_date_status ON entries(record_date, status, source, position);
-            CREATE INDEX IF NOT EXISTS entries_status ON entries(status, category, source, position);
-            CREATE INDEX IF NOT EXISTS entries_category ON entries(category, source, position);
-            CREATE INDEX IF NOT EXISTS entries_table ON entries(table_name, source, position);
-        ''')
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS sources ('
+            'source TEXT PRIMARY KEY, identity TEXT, size INTEGER, mtime INTEGER, '
+            'offset INTEGER, tail BLOB)'
+        )
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS entries ('
+            'source TEXT NOT NULL REFERENCES sources(source) ON DELETE CASCADE, '
+            'position INTEGER NOT NULL, record_date TEXT, category TEXT, status TEXT, '
+            'table_name TEXT, operation TEXT, payload TEXT, '
+            'PRIMARY KEY(source, position))'
+        )
+        connection.execute('CREATE INDEX IF NOT EXISTS entries_date ON entries(record_date, source, position)')
+        connection.execute('CREATE INDEX IF NOT EXISTS entries_date_status ON entries(record_date, status, source, position)')
+        connection.execute('CREATE INDEX IF NOT EXISTS entries_status ON entries(status, category, source, position)')
+        connection.execute('CREATE INDEX IF NOT EXISTS entries_category ON entries(category, source, position)')
+        connection.execute('CREATE INDEX IF NOT EXISTS entries_table ON entries(table_name, source, position)')
         # Dates follow the host's local timezone, just like the source reader.
         zone = json.dumps([time.tzname, time.timezone, time.daylight, os.environ.get('TZ')])
         old = connection.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()
@@ -169,15 +168,16 @@ class AuditIndex:
                         connection.execute('PRAGMA foreign_keys=ON')
                         connection.execute('PRAGMA journal_mode=WAL')
                         connection.execute('PRAGMA synchronous=NORMAL')
-                        self._schema(connection)
                         connection.execute('BEGIN IMMEDIATE')
                         try:
+                            self._schema(connection)
                             self._sync(connection, selected_date, dates_only)
                             result = action(connection)
                             connection.commit()
                             return result
                         except BaseException:
-                            connection.rollback()
+                            if connection.in_transaction:
+                                connection.rollback()
                             raise
                 except sqlite3.DatabaseError as error:
                     code = getattr(error, 'sqlite_errorcode', 0) & 255

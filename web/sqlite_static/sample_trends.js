@@ -206,6 +206,10 @@ window.rtdbSampleTrends = (function () {
     error: "",
     pollTimer: null,
     wheelTimer: null,
+    syncSeq: 0,
+    syncAbort: null,
+    hoverRaf: null,
+    chartCache: null,
     hover: null,        // { x, y, timeMs, canvasX }
     brush: null,        // { startX, curX } 框选放大区间
     plotBox: null,      // { padLeft, padTop, plotW, plotH, startMs, endMs }
@@ -239,11 +243,12 @@ window.rtdbSampleTrends = (function () {
     return qs ? `${path}?${qs}` : path;
   }
 
-  async function apiFetch(path, { method = "GET", body, headers, params } = {}) {
+  async function apiFetch(path, { method = "GET", body, headers, params, signal } = {}) {
     const init = {
       method,
       headers: { Accept: "application/json", ...(headers || {}) }
     };
+    if (signal) init.signal = signal;
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -328,16 +333,24 @@ window.rtdbSampleTrends = (function () {
 
   async function syncFromServer({ configOnly = false, incremental = false } = {}) {
     if (!state.database) {
+      state.syncAbort?.abort();
+      state.syncAbort = null;
+      state.syncSeq += 1;
+      state.loading = false;
       state.settings = defaultSettings();
       state.samples = [];
       state.revision = null;
       state.historyLoaded = false;
+      state.chartCache = null;
       rebuildSeriesMap();
       notifyHostSeriesChanged();
       renderAll();
       return;
     }
-    if (state.loading) return;
+    state.syncAbort?.abort();
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    state.syncAbort = controller;
+    const seq = ++state.syncSeq;
     state.loading = true;
     const targetDb = state.database;
     const targetWs = state.workspace;
@@ -346,9 +359,10 @@ window.rtdbSampleTrends = (function () {
         ? 9999999999999
         : (incremental && state.historyLoaded ? state.lastSampleMs : 0);
       const payload = await apiFetch("/api/manage/sample-trends", {
-        params: { after_ms: afterMs }
+        params: { after_ms: afterMs },
+        signal: controller?.signal
       });
-      if (targetDb !== state.database || targetWs !== state.workspace) return;
+      if (seq !== state.syncSeq || targetDb !== state.database || targetWs !== state.workspace) return;
       if (configOnly) {
         // 仅同步配置与最新修订号，不覆盖尚未加载的历史样本。
         if (payload.settings) {
@@ -362,21 +376,28 @@ window.rtdbSampleTrends = (function () {
         applyServerPayload(payload, { incremental: incremental && state.historyLoaded });
         state.historyLoaded = true;
       }
+      state.chartCache = null;
       notifyHostSeriesChanged();
       renderAll();
     } catch (error) {
-      if (targetDb !== state.database || targetWs !== state.workspace) return;
+      if (error && error.name === "AbortError") return;
+      if (seq !== state.syncSeq || targetDb !== state.database || targetWs !== state.workspace) return;
       state.error = error.message || String(error);
       renderStatus();
     } finally {
-      state.loading = false;
-      scheduleNextPoll();
+      if (seq === state.syncSeq) {
+        if (state.syncAbort === controller) state.syncAbort = null;
+        state.loading = false;
+        scheduleNextPoll();
+      }
     }
   }
 
   async function saveSettings(nextSettings, { silent = false } = {}) {
     if (!state.database) throw new Error(tr("st.noDatabase", null, "请先选择数据库"));
     if (state.saving) return null;
+    const targetDb = state.database;
+    const targetWs = state.workspace;
     state.saving = true;
     renderToolbarDisabled();
     try {
@@ -387,8 +408,10 @@ window.rtdbSampleTrends = (function () {
         body: nextSettings,
         headers
       });
+      if (targetDb !== state.database || targetWs !== state.workspace) return null;
       applyServerPayload(payload, { incremental: false });
       state.historyLoaded = true;
+      state.chartCache = null;
       notifyHostSeriesChanged();
       renderAll();
       if (!silent && state.host?.notice) {
@@ -396,9 +419,11 @@ window.rtdbSampleTrends = (function () {
       }
       return payload;
     } catch (error) {
+      if (targetDb !== state.database || targetWs !== state.workspace) return null;
       if (error.status === 409 && error.details) {
         applyServerPayload(error.details, { incremental: false });
         state.historyLoaded = true;
+        state.chartCache = null;
         notifyHostSeriesChanged();
         renderAll();
       }
@@ -980,12 +1005,112 @@ window.rtdbSampleTrends = (function () {
     }
   }
 
-  function drawChart() {
+  function scheduleHoverDraw() {
+    if (state.hoverRaf !== null) return;
+    state.hoverRaf = requestAnimationFrame(() => {
+      state.hoverRaf = null;
+      drawChart(true);
+    });
+  }
+
+  function drawChartOverlay(ctx, tokens, cache) {
+    const { padLeft, padTop, plotW, plotH, startMs, endMs, visibleSeries, perSeriesPoints } = cache;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padLeft, padTop, plotW, plotH);
+    ctx.clip();
+
+    // 3.5 绘制拖拽框选缩放遮罩
+    if (state.brush && Math.abs(state.brush.curX - state.brush.startX) >= 4) {
+      const bx1 = Math.max(padLeft, Math.min(padLeft + plotW, Math.min(state.brush.startX, state.brush.curX)));
+      const bx2 = Math.max(padLeft, Math.min(padLeft + plotW, Math.max(state.brush.startX, state.brush.curX)));
+      ctx.save();
+      ctx.fillStyle = tokens.dark ? "rgba(56, 189, 248, 0.18)" : "rgba(37, 99, 235, 0.14)";
+      ctx.strokeStyle = tokens.accent;
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx1, padTop, bx2 - bx1, plotH);
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(bx1) + 0.5, padTop);
+      ctx.lineTo(Math.round(bx1) + 0.5, padTop + plotH);
+      ctx.moveTo(Math.round(bx2) + 0.5, padTop);
+      ctx.lineTo(Math.round(bx2) + 0.5, padTop + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. 悬停十字准星与各曲线独立最近样本高亮（兼容不同采样周期同屏悬停）
+    let tooltipLines = null;
+    if (state.hover && state.hover.x >= padLeft && state.hover.x <= padLeft + plotW
+        && state.hover.y >= padTop && state.hover.y <= padTop + plotH) {
+      const hoverMs = startMs + ((state.hover.x - padLeft) / plotW) * (endMs - startMs);
+      const cursorX = state.hover.x;
+
+      ctx.strokeStyle = tokens.muted;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cursorX) + 0.5, padTop);
+      ctx.lineTo(Math.round(cursorX) + 0.5, padTop + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      tooltipLines = [formatFullTime(hoverMs)];
+      for (const s of visibleSeries) {
+        const entry = perSeriesPoints.get(s.key);
+        const nearestPt = entry ? findNearestPoint(entry.validPts, hoverMs, entry.gapLimitMs) : null;
+        let valText = "—";
+        if (nearestPt) {
+          valText = s.unit ? `${formatNumber(nearestPt.v, s.kind)} ${s.unit}` : formatNumber(nearestPt.v, s.kind);
+          ctx.fillStyle = tokens.surface;
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(nearestPt.x, nearestPt.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        tooltipLines.push(`${s.name}: ${valText}`);
+      }
+    }
+
+    ctx.restore();
+
+    if (tooltipLines) {
+      showTooltip(tooltipLines, state.hover.x > padLeft + plotW * 0.55);
+    } else {
+      hideTooltip();
+    }
+  }
+
+  function drawChart(overlayOnly = false) {
     if (!isChartPanelDisplayed()) return;
     const canvas = el("st-canvas");
     const wrap = el("st-chart-wrap");
     const emptyEl = el("st-chart-empty");
     if (!canvas || !wrap) return;
+
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.floor(rect.width);
+    const height = Math.floor(rect.height);
+    const pixelW = Math.floor(width * dpr);
+    const pixelH = Math.floor(height * dpr);
+    const themeKey = `${document.documentElement.dataset.theme || ""}|${window.rtdbI18n?.getLang?.() || "zh-CN"}`;
+
+    if (overlayOnly === true && state.chartCache
+        && state.chartCache.pixelW === pixelW
+        && state.chartCache.pixelH === pixelH
+        && state.chartCache.themeKey === themeKey) {
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(state.chartCache.canvas, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawChartOverlay(ctx, state.chartCache.tokens, state.chartCache);
+      return;
+    }
 
     const allSeries = state.settings.series || [];
     const boardSeries = allSeries.filter((s) => s.visible !== false);
@@ -997,6 +1122,7 @@ window.rtdbSampleTrends = (function () {
     state.legendHits = [];
 
     if (!allSeries.length) {
+      state.chartCache = null;
       if (emptyEl) {
         emptyEl.textContent = tr("st.chartEmpty", null, "添加采样点后，后台将按设定周期自动记录并在此实时绘制双轴趋势曲线。");
         emptyEl.hidden = false;
@@ -1004,6 +1130,7 @@ window.rtdbSampleTrends = (function () {
       hideTooltip();
       renderStatsBar([], null);
     } else if (!boardSeries.length) {
+      state.chartCache = null;
       if (emptyEl) {
         emptyEl.textContent = tr("st.chartNoneVisible", null, "当前暂无显示的采样曲线，请在表格右键或“采样点定义”中选择“左轴显示”或“右轴显示”。");
         emptyEl.hidden = false;
@@ -1012,15 +1139,9 @@ window.rtdbSampleTrends = (function () {
       renderStatsBar([], null);
     }
 
-    const rect = wrap.getBoundingClientRect();
-    if (rect.width < 20 || rect.height < 20) return;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.floor(rect.width);
-    const height = Math.floor(rect.height);
-    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
     }
 
     const ctx = canvas.getContext("2d");
@@ -1143,6 +1264,7 @@ window.rtdbSampleTrends = (function () {
     }
 
     if (!visibleSeries.length) {
+      state.chartCache = null;
       if (emptyEl) {
         emptyEl.textContent = tr("st.chartAllMuted", null, "全部曲线已隐藏，点击顶部曲线标题恢复显示。");
         emptyEl.hidden = false;
@@ -1339,69 +1461,36 @@ window.rtdbSampleTrends = (function () {
       }
       ctx.shadowBlur = 0;
     }
+    ctx.restore();
     renderStatsBar(visibleSeries, perSeriesPoints);
 
-    // 3.5 绘制拖拽框选缩放遮罩
-    if (state.brush && Math.abs(state.brush.curX - state.brush.startX) >= 4) {
-      const bx1 = Math.max(padLeft, Math.min(padLeft + plotW, Math.min(state.brush.startX, state.brush.curX)));
-      const bx2 = Math.max(padLeft, Math.min(padLeft + plotW, Math.max(state.brush.startX, state.brush.curX)));
-      ctx.save();
-      ctx.fillStyle = tokens.dark ? "rgba(56, 189, 248, 0.18)" : "rgba(37, 99, 235, 0.14)";
-      ctx.strokeStyle = tokens.accent;
-      ctx.lineWidth = 1;
-      ctx.fillRect(bx1, padTop, bx2 - bx1, plotH);
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(Math.round(bx1) + 0.5, padTop);
-      ctx.lineTo(Math.round(bx1) + 0.5, padTop + plotH);
-      ctx.moveTo(Math.round(bx2) + 0.5, padTop);
-      ctx.lineTo(Math.round(bx2) + 0.5, padTop + plotH);
-      ctx.stroke();
-      ctx.restore();
+    // 缓存静态底图（不含框选与悬停游标），供 mousemove rAF 零重算复用
+    const offscreen = state.chartCache?.canvas || document.createElement("canvas");
+    if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+      offscreen.width = pixelW;
+      offscreen.height = pixelH;
     }
+    const offCtx = offscreen.getContext("2d");
+    offCtx.setTransform(1, 0, 0, 1, 0, 0);
+    offCtx.clearRect(0, 0, pixelW, pixelH);
+    offCtx.drawImage(canvas, 0, 0);
+    state.chartCache = {
+      canvas: offscreen,
+      pixelW,
+      pixelH,
+      themeKey,
+      tokens,
+      padLeft,
+      padTop,
+      plotW,
+      plotH,
+      startMs,
+      endMs,
+      visibleSeries,
+      perSeriesPoints
+    };
 
-    // 4. 悬停十字准星与各曲线独立最近样本高亮（兼容不同采样周期同屏悬停）
-    let tooltipLines = null;
-    if (state.hover && state.hover.x >= padLeft && state.hover.x <= padLeft + plotW
-        && state.hover.y >= padTop && state.hover.y <= padTop + plotH) {
-      const hoverMs = startMs + ((state.hover.x - padLeft) / plotW) * (endMs - startMs);
-      const cursorX = state.hover.x;
-
-      ctx.strokeStyle = tokens.muted;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(Math.round(cursorX) + 0.5, padTop);
-      ctx.lineTo(Math.round(cursorX) + 0.5, padTop + plotH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      tooltipLines = [formatFullTime(hoverMs)];
-      for (const s of visibleSeries) {
-        const entry = perSeriesPoints.get(s.key);
-        const nearestPt = entry ? findNearestPoint(entry.validPts, hoverMs, entry.gapLimitMs) : null;
-        let valText = "—";
-        if (nearestPt) {
-          valText = s.unit ? `${formatNumber(nearestPt.v, s.kind)} ${s.unit}` : formatNumber(nearestPt.v, s.kind);
-          ctx.fillStyle = tokens.surface;
-          ctx.strokeStyle = s.color;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(nearestPt.x, nearestPt.y, 4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
-        tooltipLines.push(`${s.name}: ${valText}`);
-      }
-    }
-
-    ctx.restore();
-
-    if (tooltipLines) {
-      showTooltip(tooltipLines, state.hover.x > padLeft + plotW * 0.55);
-    } else {
-      hideTooltip();
-    }
+    drawChartOverlay(ctx, tokens, state.chartCache);
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -1490,9 +1579,13 @@ window.rtdbSampleTrends = (function () {
     syncViewControls();
     renderStatus();
     drawChart();
+    const targetDb = state.database;
+    const targetWs = state.workspace;
     clearTimeout(state.wheelTimer);
     state.wheelTimer = setTimeout(() => {
-      void saveSettings(state.settings, { silent: true });
+      state.wheelTimer = null;
+      if (targetDb !== state.database || targetWs !== state.workspace || !state.database) return;
+      void saveSettings(state.settings, { silent: true }).catch(() => {});
     }, 350);
   }
 
@@ -2373,13 +2466,13 @@ window.rtdbSampleTrends = (function () {
         if (state.brush) {
           state.brush.curX = x;
           state.hover = null;
-          drawChart();
+          scheduleHoverDraw();
           return;
         }
         const hit = hitTestLegend(canvas, event.clientX, event.clientY);
         canvas.style.cursor = hit ? "pointer" : "crosshair";
         state.hover = hit ? null : { x, y };
-        drawChart();
+        scheduleHoverDraw();
       });
       const finishBrush = () => {
         const brush = state.brush;
@@ -2402,13 +2495,13 @@ window.rtdbSampleTrends = (function () {
             return;
           }
         }
-        drawChart();
+        scheduleHoverDraw();
       };
       canvas.addEventListener("mouseup", finishBrush);
       canvas.addEventListener("mouseleave", () => {
         if (state.brush) finishBrush();
         state.hover = null;
-        drawChart();
+        scheduleHoverDraw();
       });
       canvas.addEventListener("click", (event) => {
         if (suppressClickOnce) { suppressClickOnce = false; return; }
@@ -2476,7 +2569,7 @@ window.rtdbSampleTrends = (function () {
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeChartMenu();
-        if (document.documentElement.classList.contains("bottom-fullscreen")) {
+        if (document.documentElement.classList.contains("bottom-fullscreen") && !document.querySelector("dialog[open]")) {
           toggleFullscreen(true);
         }
       }
@@ -2525,6 +2618,17 @@ window.rtdbSampleTrends = (function () {
       const db = database || "";
       if (ws === state.workspace && db === state.database) return;
       stopPolling();
+      clearTimeout(state.wheelTimer);
+      state.wheelTimer = null;
+      if (state.hoverRaf !== null) {
+        cancelAnimationFrame(state.hoverRaf);
+        state.hoverRaf = null;
+      }
+      state.syncAbort?.abort();
+      state.syncAbort = null;
+      state.syncSeq += 1;
+      state.loading = false;
+      state.chartCache = null;
       state.workspace = ws;
       state.database = db;
       state.historyLoaded = false;
@@ -2535,6 +2639,8 @@ window.rtdbSampleTrends = (function () {
       state.lastNotifiedSeriesSig = "";
       state.lastSampleMs = 0;
       state.focusedKey = null;
+      state.hover = null;
+      state.brush = null;
       state.error = "";
       state.settings = defaultSettings();
       rebuildSeriesMap();

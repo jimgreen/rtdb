@@ -38,6 +38,63 @@ MAX_BODY = 32 * 1024 * 1024
 _STATIC_CACHE = {}
 _STATIC_CACHE_LOCK = threading.Lock()
 _STATIC_CACHE_MAX = 64
+_ROOT_PREFIX_CACHE = {}
+_ROOT_PREFIX_LOCK = threading.Lock()
+
+_DISPOSITION_UNSAFE_RE = re.compile(r'[\r\n\x00-\x1f"\\]+')
+_LOCAL_HOST_RE = re.compile(r'^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$', re.IGNORECASE)
+_HOST_UNSAFE_RE = re.compile(r'[@\s\x00-\x1f]')
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+def safe_content_disposition(filename, *, fallback='download'):
+    """构造安全的 Content-Disposition 响应头（剥离控制字符/引号/反斜杠，提供 ASCII 回退与 RFC 5987 编码）。"""
+    raw = str(filename or '').replace('/', '_').replace('\\', '_')
+    clean = _DISPOSITION_UNSAFE_RE.sub('', raw).strip()
+    if not clean or clean in ('.', '..'):
+        clean = fallback
+    ascii_chars = ''.join(ch if 32 <= ord(ch) <= 126 else '_' for ch in clean)
+    ascii_clean = re.sub(r'_+', '_', ascii_chars).strip('._ ')
+    if not ascii_clean:
+        suffix = Path(clean).suffix
+        safe_suffix = ''.join(ch for ch in suffix if 32 <= ord(ch) <= 126 and ch not in '"\\/;')
+        ascii_name = f'{fallback}{safe_suffix}'
+    else:
+        ascii_name = ascii_chars
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(clean)}'
+
+
+def _is_valid_local_host(host):
+    if not isinstance(host, str) or not host or _HOST_UNSAFE_RE.search(host):
+        return False
+    match = _LOCAL_HOST_RE.fullmatch(host)
+    if not match:
+        return False
+    if match.group(1) is not None:
+        port = int(match.group(1))
+        if not 1 <= port <= 65535:
+            return False
+    return True
+
+
+def _root_prefix_pattern(root):
+    key = str(root)
+    with _ROOT_PREFIX_LOCK:
+        pattern = _ROOT_PREFIX_CACHE.get(key)
+    if pattern is not None:
+        return pattern
+    root_forms = (str(root), root.as_posix(), root.as_uri())
+    prefixes = {form.rstrip('/\\') for form in root_forms} - {''}
+    # 同时脱敏带斜杠的子路径和无尾斜杠的根目录本身，防止路径泄露。
+    compiled = re.compile(
+        r'(?:' + '|'.join(re.escape(prefix) for prefix in sorted(prefixes, key=len, reverse=True)) + r')(?:[/\\]|(?=$|[\s\'",;:)\]}]))',
+        re.IGNORECASE if os.name == 'nt' else 0,
+    )
+    with _ROOT_PREFIX_LOCK:
+        if len(_ROOT_PREFIX_CACHE) >= 64:
+            _ROOT_PREFIX_CACHE.clear()
+        _ROOT_PREFIX_CACHE[key] = compiled
+    return compiled
 
 _FILE_PATH_FIELDS = {
     'workspace_root', 'default_data_dir', 'data_dir', 'schema_dir',
@@ -68,13 +125,7 @@ def _relative_file_path(value, root):
 
 def _relative_metadata(payload, root):
     """Format server metadata without visiting database rows or definitions."""
-    root_forms = (str(root), root.as_posix(), root.as_uri())
-    prefixes = {form.rstrip('/\\') for form in root_forms} - {''}
-    # 同时脱敏带斜杠的子路径和无尾斜杠的根目录本身，防止路径泄露。
-    root_prefix = re.compile(
-        r'(?:' + '|'.join(re.escape(prefix) for prefix in sorted(prefixes, key=len, reverse=True)) + r')(?:[/\\]|(?=$|[\s\'",;:)\]}]))',
-        re.IGNORECASE if os.name == 'nt' else 0,
-    )
+    root_prefix = _root_prefix_pattern(root)
 
     def format_item(value, *, diagnostic=False):
         if isinstance(value, str):
@@ -111,6 +162,9 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             self._request_context = None
             self._request_manager = None
             if getattr(ctx, '_is_efile_session', False):
+                sessions = getattr(self.server, 'efile_sessions', None)
+                if sessions is not None and hasattr(sessions, 'release'):
+                    sessions.release(ctx)
                 return
             workspaces = getattr(self.server, 'workspaces', None)
             if workspaces is not None and hasattr(workspaces, 'release'):
@@ -130,7 +184,11 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             qs = parse_qs(urlsplit(self.path).query)
             efile_session = qs.get('efile_session', [''])[0]
             if efile_session and hasattr(self.server, 'efile_sessions'):
-                self._request_context = self.server.efile_sessions.get(efile_session)
+                sessions = self.server.efile_sessions
+                self._request_context = (
+                    sessions.acquire(efile_session) if hasattr(sessions, 'acquire')
+                    else sessions.get(efile_session)
+                )
             else:
                 relative = qs.get('workspace', [''])[0]
                 workspaces = self.server.workspaces
@@ -190,54 +248,76 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
         raw_body = json.dumps(browser_value(payload), ensure_ascii=False, allow_nan=False).encode('utf-8')
         body, compressed = self._maybe_gzip(raw_body)
         encoding_ms=(time.perf_counter()-encoding_started)*1000
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        if compressed:
-            self.send_header('Content-Encoding', 'gzip')
-            self.send_header('Vary', 'Accept-Encoding')
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        if hasattr(self, '_server_ms'):
-            extra=''.join(f', {key[:-3]};dur={value:.3f}' for key,value in getattr(self,'_task_timings',{}).items())
-            self.send_header('Server-Timing', f'app;dur={self._server_ms:.2f}, encode;dur={encoding_ms:.3f}'+extra)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            if compressed:
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Vary', 'Accept-Encoding')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            if hasattr(self, '_server_ms'):
+                extra=''.join(f', {key[:-3]};dur={value:.3f}' for key,value in getattr(self,'_task_timings',{}).items())
+                self.send_header('Server-Timing', f'app;dur={self._server_ms:.2f}, encode;dur={encoding_ms:.3f}'+extra)
+            self.end_headers()
+            self.wfile.write(body)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def _error(self, exc):
-        if isinstance(exc, APIError):
-            self._send_json(exc.status, {'error': exc.message, 'details': exc.details})
-        elif isinstance(exc, SQLiteBusyError):
-            self._send_json(503, {'error': '数据库繁忙，请稍后重试'})
-        elif isinstance(exc, SchemaError):
-            self._send_json(422, {'error': str(exc)})
-        elif isinstance(exc, (ValueError, TypeError, OverflowError, sqlite3.Error)):
-            self._send_json(400, {'error': str(exc)})
-        else:
-            if getattr(self.server.workspaces, 'strict_root', False):
-                self.log_error('Unhandled RTDB error: %s', exc)
-                self._send_json(500, {'error': '服务器处理失败，请查看服务日志'})
+        if isinstance(exc, _CLIENT_DISCONNECT_ERRORS):
+            self.close_connection = True
+            return
+        try:
+            if isinstance(exc, APIError):
+                self._send_json(exc.status, {'error': exc.message, 'details': exc.details})
+            elif isinstance(exc, SQLiteBusyError):
+                self._send_json(503, {'error': '数据库繁忙，请稍后重试'})
+            elif isinstance(exc, SchemaError):
+                self._send_json(422, {'error': str(exc)})
+            elif isinstance(exc, (ValueError, TypeError, OverflowError, sqlite3.Error)):
+                self._send_json(400, {'error': str(exc)})
             else:
-                self._send_json(500, {'error': 'internal server error', 'details': str(exc)})
+                if getattr(self.server.workspaces, 'strict_root', False):
+                    self.log_error('Unhandled RTDB error: %s', exc)
+                    self._send_json(500, {'error': '服务器处理失败，请查看服务日志'})
+                else:
+                    self._send_json(500, {'error': 'internal server error', 'details': str(exc)})
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def _route(self):
         self._release_request_context()
         if hasattr(self, '_server_ms'):
             delattr(self, '_server_ms')
         self._task_timings = {}
+        if self.headers.get('Transfer-Encoding') is not None:
+            self.close_connection = True
+            raise APIError(501, '不支持 Transfer-Encoding，请提供 Content-Length')
         # Keep the default local administration service off unrelated origins.
         host = self.headers.get('Host', '')
+        if _HOST_UNSAFE_RE.search(host):
+            raise APIError(403, '不允许的 Host')
         if self.server.server_address[0] in ('127.0.0.1', '::1'):
-            if urlsplit('http://' + host).hostname not in ('127.0.0.1', 'localhost', '::1'):
+            if not _is_valid_local_host(host):
                 raise APIError(403, '不允许的 Host')
         origin = self.headers.get('Origin')
-        # 同时拒绝 Origin: null 或空 Host 绕过。
-        if origin and (not host or urlsplit(origin).netloc != host):
-            raise APIError(403, '不允许跨站访问管理接口')
+        # 同时拒绝 Origin: null、畸形 Origin 或空 Host 绕过。
+        if origin:
+            try:
+                origin_netloc = urlsplit(origin).netloc
+            except ValueError as exc:
+                raise APIError(403, '不允许跨站访问管理接口') from exc
+            if not host or origin_netloc != host:
+                raise APIError(403, '不允许跨站访问管理接口')
         parsed = urlsplit(self.path)
         return parsed.path, [unquote(part) for part in parsed.path.split('/') if part], parse_qs(parsed.query, keep_blank_values=True)
 
     def _body(self, *, optional=False):
+        if self.headers.get('Transfer-Encoding') is not None:
+            self.close_connection = True
+            raise APIError(501, '不支持 Transfer-Encoding，请提供 Content-Length')
         raw_length = self.headers.get('Content-Length')
         if raw_length is None:
             if optional:
@@ -284,7 +364,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             return 'data', '执行 SQL', payload.get('table')
         if parts == ['api', 'sqlite', 'schemas']:
             definition = payload.get('definition', payload)
-            name = definition.get('head', {}).get('eng_name') if isinstance(definition, dict) else None
+            head = definition.get('head') if isinstance(definition, dict) else None
+            name = head.get('eng_name') if isinstance(head, dict) else None
             return 'structure', '添加表结构', name
         if len(parts) == 5 and parts[:3] == ['api', 'sqlite', 'tables']:
             table, action = parts[3], parts[4]
@@ -369,8 +450,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             if len(parts) == 5 and parts[:3] == ['api', 'sqlite', 'tables'] and parts[4] == 'export':
                 content, media, filename = self._recorded('GET', parts, None,
                     lambda: self.manager.export(parts[3], {k: v[0] for k, v in query.items()}))
-                disposition = (f'attachment; filename="{filename}"' if filename.isascii()
-                               else "attachment; filename*=UTF-8''" + quote(filename))
+                disposition = safe_content_disposition(filename, fallback=f'{parts[3]}.bin')
                 self.send_response(200)
                 self.send_header('Content-Type', media)
                 self.send_header('Content-Disposition', disposition)
@@ -395,7 +475,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self._recorded('POST', parts, payload, lambda: self.manager.sql(payload.get('table'), payload))); return
             if parts == ['api', 'sqlite', 'schemas']:
                 definition = payload.get('definition', payload)
-                name = definition.get('head', {}).get('eng_name') if isinstance(definition, dict) else None
+                head = definition.get('head') if isinstance(definition, dict) else None
+                name = head.get('eng_name') if isinstance(head, dict) else None
                 self._send_json(201, self._recorded('POST', parts, payload,
                     lambda: self.manager.save_schema(name, {'definition': definition}, creating=True), status_code=201)); return
             if len(parts) == 5 and parts[:3] == ['api', 'sqlite', 'tables'] and parts[4] == 'rows':
@@ -489,8 +570,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                     return True
                 content = exported['bytes']
                 filename = exported['filename']
-                disposition = (f'attachment; filename="{filename}"' if filename.isascii()
-                               else "attachment; filename*=UTF-8''" + quote(filename))
+                disposition = safe_content_disposition(filename, fallback='export.bin')
                 self.send_response(200)
                 self.send_header('Content-Type', exported['media_type'])
                 self.send_header('Content-Disposition', disposition)
@@ -660,8 +740,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             with path.open('rb') as stream:
                 stream.seek(start)
                 filename = item['filename']
-                disposition = (f'attachment; filename="{filename}"' if filename.isascii()
-                               else "attachment; filename*=UTF-8''" + quote(filename))
+                disposition = safe_content_disposition(filename, fallback='snapshot.db')
                 self.send_response(206 if partial else 200)
                 self.send_header('Content-Type', 'application/vnd.sqlite3')
                 self.send_header('Content-Disposition', disposition)

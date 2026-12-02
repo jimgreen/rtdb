@@ -107,6 +107,7 @@ const localDrafts={
     }
     const originals=saved.layout.filter(r=>!r.draftId);
     const result=await request(tablePath('resolve-records'),'POST',{keys:originals.map(r=>r.ref.key),schema_version:saved.schema});
+    if(saved.schema!==state.version||saved.database!==state.database||saved.table!==state.table)throw Error('草稿恢复期间数据库、表或结构已变化，已中止恢复');
     const conflicts=[];let index=0;
     this.suspended=true;
     try{

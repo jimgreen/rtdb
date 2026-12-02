@@ -1491,6 +1491,11 @@ class SQLiteManager:
             if action == sqlite3.SQLITE_FUNCTION and (second or '').lower() not in ('load_extension', 'writefile', 'readfile'):
                 return sqlite3.SQLITE_OK
             return sqlite3.SQLITE_DENY
+        # 限制单值最大长度（16 MiB），防止 zeroblob 等大分配查询引发单请求 OOM。
+        limit_id = getattr(sqlite3, 'SQLITE_LIMIT_LENGTH', None)
+        previous_limit = None
+        if limit_id is not None and hasattr(connection, 'setlimit'):
+            previous_limit = connection.setlimit(limit_id, 16 * 1024 * 1024)
         connection.set_authorizer(authorizer)
         connection.set_progress_handler(lambda: int(time.perf_counter() > deadline or cancellation_requested()), 2000)
         try:
@@ -1501,6 +1506,8 @@ class SQLiteManager:
         finally:
             connection.set_authorizer(None)
             connection.set_progress_handler(None, 0)
+            if previous_limit is not None:
+                connection.setlimit(limit_id, previous_limit)
 
     def _selection(self, table, connection, where='', order='', limit=100, offset=0):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= self.max_rows:
@@ -1662,7 +1669,6 @@ class SQLiteManager:
         # recursive_triggers is disabled. Keep conflict handling atomic/strict.
         if re.match(r'^(?:INSERT|UPDATE)\s+OR\b', statement, re.I):
             raise APIError(400, '写入 SQL 不支持 OR 冲突策略，请使用普通 INSERT/UPDATE')
-        c = table._connection()
         changed, errors = [0], []
 
         def validate(index, value):
@@ -1691,9 +1697,6 @@ class SQLiteManager:
 
         if table.native:
             return self._write_native_sql(table, statement, validate, errors)
-        view = self._view(table, c)
-        c.create_function('rtdb_validate', 2, validate)
-        c.create_function('rtdb_written', 0, written)
         fields = ','.join(table._fields.values())
         values = ','.join(f'rtdb_validate({i},NEW."{name}")' for i, name in enumerate(table.columns))
         updates = ','.join(f'{physical}=rtdb_validate({i},NEW."{name}")'
@@ -1706,11 +1709,6 @@ class SQLiteManager:
             'web_update': protect_keys + f'UPDATE {table._data_sql} SET {updates} WHERE {where};',
             'web_delete': f'DELETE FROM {table._data_sql} WHERE {where};',
         }
-        for trigger, body in triggers.items():
-            kind = trigger.split('_')[1].upper()
-            c.execute(f'CREATE TEMP TRIGGER {trigger} INSTEAD OF {kind} ON {view} '
-                      f'BEGIN {body} SELECT rtdb_written(); END')
-        deadline = time.perf_counter() + 5
         count_triggers = ({f'{table._data_name}_count_insert', f'{table._data_name}_count_delete'}
                           if table.shared else {'count_insert', 'count_delete'})
 
@@ -1734,12 +1732,27 @@ class SQLiteManager:
             return sqlite3.SQLITE_DENY
 
         def execute(connection):
-            connection.set_authorizer(authorizer)
-            connection.set_progress_handler(lambda: int(time.perf_counter() > deadline), 2000)
+            deadline = time.perf_counter() + 5
             try:
+                view = self._view(table, connection)
+                connection.create_function('rtdb_validate', 2, validate)
+                connection.create_function('rtdb_written', 0, written)
+                for trigger, body in triggers.items():
+                    kind = trigger.split('_')[1].upper()
+                    connection.execute(f'DROP TRIGGER IF EXISTS temp.{trigger}')
+                    connection.execute(
+                        f'CREATE TEMP TRIGGER {trigger} INSTEAD OF {kind} ON {view} '
+                        f'BEGIN {body} SELECT rtdb_written(); END'
+                    )
+                connection.set_authorizer(authorizer)
+                connection.set_progress_handler(lambda: int(time.perf_counter() > deadline or cancellation_requested()), 2000)
                 cursor = connection.execute(statement)
-                if cursor.description is not None:
-                    raise APIError(400, '写入 SQL 暂不支持 RETURNING，请另行查询')
+                try:
+                    if cursor.description is not None:
+                        raise APIError(400, '写入 SQL 暂不支持 RETURNING，请另行查询')
+                finally:
+                    cursor.close()
+                return dict(rows=[], rowcount=changed[0], readonly=False)
             except sqlite3.Error:
                 if errors:
                     raise errors[0]
@@ -1747,7 +1760,13 @@ class SQLiteManager:
             finally:
                 connection.set_authorizer(None)
                 connection.set_progress_handler(None, 0)
-            return dict(rows=[], rowcount=changed[0], readonly=False)
+                for trigger in triggers:
+                    try:
+                        connection.execute(f'DROP TRIGGER IF EXISTS temp.{trigger}')
+                    except sqlite3.Error:
+                        pass
+                connection.create_function('rtdb_validate', 2, None)
+                connection.create_function('rtdb_written', 0, None)
 
         from .write_receipts import write
         return write(table, execute)
@@ -1869,7 +1888,7 @@ class SQLiteManager:
         if not isinstance(payload.get('text'), str) or not payload['text'].strip():
             raise APIError(400, '导入内容不能为空')
         if payload.get('format') == 'json':
-            data = json.loads(payload.get('text', ''))
+            data = json.loads(payload.get('text', '').lstrip('\ufeff'))
             return self.insert(name, {'rows': data.get('rows') if isinstance(data, dict) else data})
         if payload.get('format') != 'csv':
             raise APIError(400, '仅支持 JSON 或 CSV')
@@ -1972,7 +1991,8 @@ class SQLiteManager:
                 if not (isinstance(raw_document, dict) and isinstance(raw_document.get('tables'), list)):
                     raise APIError(409, '只有多表数据库文件可以追加表结构')
                 if any(isinstance(item, dict) and isinstance(item.get('head'), dict)
-                       and item['head'].get('eng_name') == new_name for item in raw_document['tables']):
+                       and str(item['head'].get('eng_name') or '').casefold() == new_name.casefold()
+                       for item in raw_document['tables']):
                     raise APIError(409, f'表名已存在：{new_name}')
                 new_document = copy.deepcopy(raw_document)
                 new_document['tables'].append(desired.to_mapping())
@@ -2005,17 +2025,36 @@ class SQLiteManager:
                 target_exists = True
             except SchemaError:
                 target_exists = False
+            try:
+                registry_casefold = {item.casefold(): item for item in registry.names()}
+            except SchemaError:
+                registry_casefold = {}
             embedded_target_exists = self._find(new_name) is not None
+            embedded_casefold_conflict = bool(
+                old_database is not None and any(
+                    tbl.eng_name.casefold() == new_name.casefold() and (creating or tbl.eng_name != old_name)
+                    for tbl in old_database.tables
+                )
+            )
             if self.database_file and old_grouped:
-                target_exists = embedded_target_exists
-            if creating and (target_exists or embedded_target_exists):
+                target_exists = embedded_target_exists or embedded_casefold_conflict
+            else:
+                matched_reg = registry_casefold.get(new_name.casefold())
+                if matched_reg is not None and (creating or matched_reg != old_name):
+                    target_exists = True
+            if creating and (target_exists or embedded_target_exists or embedded_casefold_conflict):
                 raise APIError(409, '表名已存在')
             if creating and (self.data_dir / (new_name + DB_SUFFIX)).exists():
                 raise APIError(409, f'数据库文件已存在但缺少可用的内置结构定义：{new_name}{DB_SUFFIX}，请先加载 JSON 定义或恢复结构')
             if not creating and not exists:
                 raise APIError(404, '表不存在')
-            if not creating and new_name != old_name and (target_exists or (not old_grouped and not self.database_file and any(
-                    path.exists() for path in _sqlite_bundle(self.data_dir, new_name)))):
+            if not creating and new_name != old_name and (
+                new_name.casefold() == old_name.casefold()
+                or target_exists
+                or embedded_casefold_conflict
+                or (not old_grouped and not self.database_file and any(
+                    path.exists() for path in _sqlite_bundle(self.data_dir, new_name)))
+            ):
                 raise APIError(409, f'目标表名已存在：{new_name}')
             old = self.definition(old_name) if exists else None
             if old and payload.get('version') != fingerprint(old.to_mapping()):

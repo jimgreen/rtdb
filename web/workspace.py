@@ -241,17 +241,19 @@ class WorkspaceCatalog:
                 evicted = self.contexts.pop(victim_key)
             manager = SQLiteManager(path, schema, strict_paths=self.strict_root)
             tasks = None
+            delivery = None
             sample_trends = None
             try:
                 tasks = TaskRegistry(path / '.web-tasks', manager)
                 delivery = manager.audit_delivery = AuditDelivery(manager)
                 sample_trends = SampleTrendRegistry(path)
             except BaseException:
-                if sample_trends is not None:
-                    sample_trends.close()
-                if tasks is not None:
-                    tasks.close()
-                manager.close()
+                for resource in (sample_trends, delivery, tasks, manager):
+                    if resource is not None:
+                        try:
+                            resource.close()
+                        except Exception:
+                            pass
                 raise
             context = SimpleNamespace(sqlite_manager=manager,
                 management=SQLiteManagement(manager), tasks=tasks, audit_delivery=delivery,

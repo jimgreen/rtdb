@@ -1,4 +1,4 @@
-const state = { table: null, tables: [], rows: [], columns: [], selectSeq: 0, querySeq: 0, creatingNew: false, filteredOrOrdered: false };
+const state = { table: null, tables: [], rows: [], columns: [], selectSeq: 0, querySeq: 0, creatingNew: false, filteredOrOrdered: false, busy: false };
 const $ = (id) => document.getElementById(id);
 const i18n = window.rtdbI18n || { t: (k) => k, setLang: () => {}, onChange: () => {} };
 const t = (key, params) => i18n.t(key, params);
@@ -91,10 +91,12 @@ function updateOrderByHidden() {
   if ($("order-by")) $("order-by").value = field ? `${field} ${dir}` : "";
 }
 
-/** ① 左侧数据表滑动指示器（GPU transform 追随 + 首次无过渡 + ResizeObserver 校准） */
+/** ① 左侧数据表滑动指示器（GPU transform 追随 + 首次/重建无跳顶 + ResizeObserver 校准） */
 const tableIndicator = {
   el: null,
   ready: false,
+  lastY: null,
+  lastH: null,
   observer: null,
   ensure(container) {
     if (!container) return null;
@@ -104,8 +106,18 @@ const tableIndicator = {
       this.el.setAttribute("aria-hidden", "true");
     }
     if (this.el.parentElement !== container) {
+      if (this.ready && this.lastY !== null && this.lastH !== null) {
+        this.el.style.transition = "none";
+        this.el.style.height = `${this.lastH}px`;
+        this.el.style.transform = `translate3d(0, ${this.lastY}px, 0)`;
+        this.el.classList.add("is-ready");
+      }
       container.prepend(this.el);
       container.classList.add("has-indicator");
+      if (this.ready && this.lastY !== null) {
+        void this.el.offsetHeight;
+        this.el.style.transition = "";
+      }
     }
     if (!this.observer && typeof ResizeObserver !== "undefined") {
       this.observer = new ResizeObserver(() => this.sync(true));
@@ -124,7 +136,8 @@ const tableIndicator = {
     }
     const y = Math.round(active.offsetTop + 4);
     const h = Math.max(16, Math.round(active.offsetHeight - 8));
-    if (instant || !this.ready) {
+    const unchanged = this.ready && this.lastY === y && this.lastH === h;
+    if (instant || !this.ready || unchanged) {
       bar.style.transition = "none";
       bar.style.height = `${h}px`;
       bar.style.transform = `translate3d(0, ${y}px, 0)`;
@@ -137,6 +150,8 @@ const tableIndicator = {
       bar.style.transform = `translate3d(0, ${y}px, 0)`;
       bar.classList.add("is-ready");
     }
+    this.lastY = y;
+    this.lastH = h;
   }
 };
 
@@ -226,7 +241,7 @@ function renderTableList() {
     const countSmall = document.createElement("small");
     countSmall.textContent = t("grid.rowCount", { count: item.row_count });
     button.append(nameSpan, countSmall);
-    button.onclick = () => selectTable(item.name);
+    button.onclick = () => selectTable(item.name).catch((e) => notice(e.message, true));
     list.append(button);
   }
   tableIndicator.ensure(list);
@@ -390,7 +405,7 @@ function renderGrid(preserveChecked = null) {
   target.append(table);
 }
 
-function escapeHtml(value) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char])); }
+function escapeHtml(value) { return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char])); }
 function defaultRowSkeleton() {
   if (!state.columns.length) return {};
   const skeleton = {};
@@ -454,7 +469,20 @@ $("new-table").onclick = () => {
   loadTablesOnlyActive();
   renderGrid();
 };
-$("save-schema").onclick = async () => {
+/** 统一写操作防重入锁，避免双击造成重复插行或错删邻行 */
+async function runWriteLocked(work) {
+  if (state.busy) return;
+  state.busy = true;
+  const lockIds = ["save-schema", "delete-schema", "save-row", "delete-rows"];
+  lockIds.forEach((id) => { const btn = $(id); if (btn) btn.disabled = true; });
+  try {
+    await work();
+  } finally {
+    state.busy = false;
+    lockIds.forEach((id) => { const btn = $(id); if (btn) btn.disabled = false; });
+  }
+}
+$("save-schema").onclick = () => runWriteLocked(async () => {
   try {
     const payload = JSON.parse($("schema-editor").value);
     const name = payload.head?.eng_name;
@@ -464,8 +492,8 @@ $("save-schema").onclick = async () => {
     notice(t("notice.schemaSaved", { name: result.name }));
     await loadTables(name);
   } catch (error) { notice(error.message, true); }
-};
-$("delete-schema").onclick = async () => {
+});
+$("delete-schema").onclick = () => runWriteLocked(async () => {
   if (!state.table || !await confirmModal(t("dialog.deleteSchemaTitle"), t("dialog.deleteSchemaMsg", { table: state.table }))) return;
   try {
     await request(`/api/schemas/${encodeURIComponent(state.table)}`, { method: "DELETE" });
@@ -473,7 +501,7 @@ $("delete-schema").onclick = async () => {
     state.table = null;
     await loadTables();
   } catch (error) { notice(error.message, true); }
-};
+});
 $("query").onclick = () => queryRows().catch((error) => notice(error.message, true));
 $("add-row").onclick = () => { if (state.table) openRowDialog(); else notice(t("notice.selectTableFirst"), true); };
 if ($("table-search")) {
@@ -497,33 +525,35 @@ if ($("row-editor")) {
     }
   };
 }
-$("save-row").onclick = async (event) => {
+$("save-row").onclick = (event) => {
   event.preventDefault();
-  if ($("row-error")) $("row-error").textContent = "";
-  try {
-    const row = JSON.parse($("row-editor").value);
-    const index = $("row-dialog").dataset.index;
-    if (index === "") {
-      await request(`/api/data/${encodeURIComponent(state.table)}`, { method: "POST", body: JSON.stringify(row) });
-    } else if (state.filteredOrOrdered) {
-      const original = state.rows[Number(index)];
-      await request(`/api/data/${encodeURIComponent(state.table)}`, {
-        method: "PUT",
-        body: JSON.stringify({ values: row, where: buildRowMatchWhere(original), limit: 1 })
-      });
-    } else {
-      await request(`/api/data/${encodeURIComponent(state.table)}/${index}`, { method: "PUT", body: JSON.stringify(row) });
+  void runWriteLocked(async () => {
+    if ($("row-error")) $("row-error").textContent = "";
+    try {
+      const row = JSON.parse($("row-editor").value);
+      const index = $("row-dialog").dataset.index;
+      if (index === "") {
+        await request(`/api/data/${encodeURIComponent(state.table)}`, { method: "POST", body: JSON.stringify(row) });
+      } else if (state.filteredOrOrdered) {
+        const original = state.rows[Number(index)];
+        await request(`/api/data/${encodeURIComponent(state.table)}`, {
+          method: "PUT",
+          body: JSON.stringify({ values: row, where: buildRowMatchWhere(original), limit: 1 })
+        });
+      } else {
+        await request(`/api/data/${encodeURIComponent(state.table)}/${index}`, { method: "PUT", body: JSON.stringify(row) });
+      }
+      $("row-dialog").close();
+      await queryRows();
+      await refreshTableCounts();
+      notice(t("notice.rowSaved"));
+    } catch (error) {
+      if ($("row-error")) $("row-error").textContent = error.message;
+      else notice(error.message, true);
     }
-    $("row-dialog").close();
-    await queryRows();
-    await refreshTableCounts();
-    notice(t("notice.rowSaved"));
-  } catch (error) {
-    if ($("row-error")) $("row-error").textContent = error.message;
-    else notice(error.message, true);
-  }
+  });
 };
-$("delete-rows").onclick = async () => {
+$("delete-rows").onclick = () => runWriteLocked(async () => {
   const indexes = [...document.querySelectorAll("#data-grid input[type=checkbox][data-index]:checked")].map((input) => Number(input.dataset.index));
   if (!indexes.length) return notice(t("notice.selectRowsFirst"), true);
   if (!await confirmModal(t("dialog.deleteRowsTitle"), t("dialog.deleteRowsMsg", { table: state.table, count: indexes.length }))) return;
@@ -543,7 +573,7 @@ $("delete-rows").onclick = async () => {
     await refreshTableCounts();
     notice(t("notice.rowsDeleted", { count: indexes.length }));
   } catch (error) { notice(error.message, true); }
-};
+});
 const pageFullscreen = {
   isActive() { return Boolean(document.fullscreenElement || document.webkitFullscreenElement); },
   sync() {

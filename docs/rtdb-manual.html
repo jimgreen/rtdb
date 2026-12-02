@@ -951,12 +951,12 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <h3>3.1 左侧栏的 6 个顺手设计</h3>
         <ul>
-          <li><strong>① 滑动指示条：</strong>点选左侧任意一张表，左边那条蓝色流光竖线会平滑跟到当前表上，不会生硬跳变，一眼就能定位正在看哪张表。</li>
-          <li><strong>② 一键收成 52px 图标轨：</strong>表列很多、嫌左侧占地方时，点顶栏最左边的「折叠侧栏」图标（或把分隔条往左拖到底），侧栏会收成一条 52px 窄图标条，保留「数据表（带表数徽章）」「显示字段」「新建表」「展开」四个按钮，右侧表格立马宽敞很多。</li>
-          <li><strong>③ 浮出式菜单：</strong>收成 52px 图标条后，不用重新展开侧栏，鼠标移到或点一下「数据表」或「显示字段」图标，旁边就会飘出一个毛玻璃浮层，可以直接搜表、切表、勾选隐藏列，按 <kbd>Esc</kbd> 或点外面就关掉。</li>
-          <li><strong>④ 显示字段手风琴：</strong>侧栏下半截的「显示字段」可以平滑展开或收起，并记住你的习惯。在里面输入关键词能秒滤字段，<strong>单击字段</strong>表格自动滚到那一列并闪一下提示，<strong>双击字段</strong>直接把字段名插到 SQL 输入框里。</li>
-          <li><strong>⑤ 拖宽与双击复原：</strong>拖动侧栏和主区之间的竖分隔条可以无卡顿调宽；拖乱了直接<strong>双击分隔条</strong>，立马回到默认舒适宽度（<code>204px</code>）。</li>
-          <li><strong>⑥ 拖拽排表序与键盘微调：</strong>把常用的表放最上面很省心——鼠标移到表名上，左侧会出现 6 个小点 <code>⋮⋮</code>，按住就能上下拖顺序；或者点一下表列表后按 <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> 移动，排好的顺序会按当前数据库自动记住。</li>
+          <li><strong>① 滑动指示条：</strong>点选左侧任意一张表，左边那条蓝色流光竖线会从旧位置平滑滑到当前表上，一眼就能定位正在看哪张表。</li>
+          <li><strong>② 一键收成 52px 图标轨：</strong>表列很多、嫌左侧占地方时，点顶栏最左边的「折叠侧栏」图标（或把分隔条往左拖到底），侧栏会收成一条 52px 窄图标条，保留「数据表（带表数徽章）」「显示字段」「新建表」「展开」四个按钮，右侧表格立马宽敞很多；折叠态下按 <kbd>Ctrl</kbd>+<kbd>K</kbd> 也能直接弹出搜表浮层。</li>
+          <li><strong>③ 浮出式菜单：</strong>收成 52px 图标条后，鼠标移到图标上可悬停预览，点一下即锁定浮层，可以直接搜表、切表、勾选隐藏列（刷新或勾选时保持滚动条和搜索焦点不跳动），按 <kbd>Esc</kbd> 或点外面就关掉。</li>
+          <li><strong>④ 显示字段手风琴：</strong>侧栏下半截的「显示字段」可以平滑展开或收起，并记住你的习惯；<strong>收起后上方表列表会自动向下撑满整栏空白</strong>。输入关键词可秒滤字段，<strong>单击字段</strong>表格自动滚到那一列并闪一下提示，<strong>双击字段</strong>直接把字段名插到 SQL 输入框里。</li>
+          <li><strong>⑤ 拖宽与双击复原：</strong>默认侧栏宽 <code>232px</code>，拖动竖分隔条可无卡顿调宽并自动记忆（临时缩窄浏览器窗口不会洗掉你的设定）；拖乱了直接<strong>双击分隔条</strong>，立马回到默认宽度。</li>
+          <li><strong>⑥ 拖拽排表序与键盘微调：</strong>鼠标移到表名上时左侧才滑出 6 点句柄 <code>⋮⋮</code>（平时不白占表名宽度），按住可上下拖顺序；或者在表列表里按 <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> 连续微调（过滤态下同样顺手，且不会丢焦点），顺序按库自动记住。</li>
         </ul>
 
         <figure class="shot">
@@ -993,12 +993,12 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <h3>4.2 本地 E / Excel / CSV 文件免导入直接编辑</h3>
         <p>
-          手里有一个从现场拷回来的 E 文件（<code>.e / .qs / .dt / .txt / .dat</code>）、Excel 表格（<code>.xlsx / .xlsm / .xls</code>）或者 CSV/TSV，不想建数据库导入？直接点顶栏的 <strong>「本地文件」</strong> 按钮选文件即可：
+          手里有一个从现场拷回来的 E 文件（<code>.e / .qs / .dt / .txt / .dat</code>）、Excel 表格（<code>.xlsx / .xlsm / .xls</code>）或者 CSV/TSV，不想建数据库导入？直接点顶栏的 <strong>「本地文件」</strong> 按钮选文件，或者<strong>直接把文件拖进网页主工作区松手</strong>即可打开：
         </p>
         <ul>
           <li><strong>多表自动映射：</strong>E 文件里的每个 <code>&lt;段名&gt;</code>、Excel 里的每个 Sheet，都会像数据库表一样列在左侧栏里。</li>
           <li><strong>全功能直接用：</strong>表格编辑、搜表、SQL 查询、按列筛选、画双轴曲线全部照常工作，Excel 还支持直接点「新建表」增加新 Sheet。</li>
-          <li><strong>改完原格式保存：</strong>改完后顶栏会出现「保存文件」按钮，点一下直接按原格式（E / Excel / CSV）导出保存；点旁边的 <code>×</code> 即可退出本地文件，秒切回原来的服务端数据库。</li>
+          <li><strong>未落盘防丢与一键回写：</strong>表内按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 提交后，顶栏「保存文件」按钮会亮起未落盘提示点，关闭网页或退出本地文件前都会主动拦截提醒；按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> 或点「保存文件」即可按原格式写回磁盘，点旁边的 <code>×</code> 秒切回原来的服务端数据库。</li>
         </ul>
       </section>
 
@@ -1014,12 +1014,12 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <li><strong>分页与游标：</strong>每页可选 <code>50 / 100 / 200 / 500</code> 条。顺着主键点上一页/下一页时，后端自动走 Keyset 游标，翻到几十万行后面也不慢。</li>
           <li><strong>超 6000 格自动虚拟滚动：</strong>当一页里「行数 × 显示列数 &gt; 6000」时自动只渲染眼睛看得到的那一屏单元格，不卡浏览器，但跨屏选区、复制粘贴、双击改值照样好使。</li>
           <li><strong>选区实时算统计：</strong>用鼠标拉选一片数值单元格，表格左下方会自动算出 <code>均值 / 最小 / 最大 / 求和</code>，不用拷到 Excel 里再拉公式。</li>
-          <li><strong>无感自动刷新：</strong>工具栏最右边可以设 <code>1s / 5s / 10s / 30s / 60s</code> 或自定义秒数自动刷新；如果后台数据没变，表格不会重绘闪烁，选区和滚动条纹丝不动。</li>
+          <li><strong>无感自动刷新与后台节能：</strong>工具栏最右边可以设 <code>1s / 5s / 10s / 30s / 60s</code> 或自定义秒数自动刷新；如果后台数据没变，表格不会重绘闪烁，选区和滚动条纹丝不动；切到其他浏览器标签页时会自动暂停轮询省 CPU，切回前台自动恢复。</li>
         </ul>
 
-        <h3>5.2 改数据、撤销重做、草稿保护与 409 冲突合并</h3>
+        <h3>5.2 改数据、批量粘贴、草稿保护与 409 冲突合并</h3>
         <ul>
-          <li><strong>所见即所得编辑：</strong>双击普通单元格直接改，布尔列点一下复选框切换，下拉枚举列直接选。改完先标黄暂存，不会立刻写进数据库。</li>
+          <li><strong>所见即所得编辑与单值填充粘贴：</strong>双击普通单元格直接改，布尔列点一下复选框切换，下拉枚举列直接选；支持 Excel 式<strong>复制 1 个数值后框选整列或矩形区域按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 一键填满</strong>（自动跳过受保护的主键列），大表拖拽调好的列宽按库独立记忆并可一键重置。</li>
           <li><strong>50 步撤销重做 + 变更预览：</strong>改错了按 <kbd>Ctrl</kbd>+<kbd>Z</kbd> 退回去，退多了按 <kbd>Ctrl</kbd>+<kbd>Y</kbd> 找回来；保存前点「预览」，把改了哪几行、原值新值列成清单核对一遍，点哪行表格就跳到哪格。</li>
           <li><strong>不怕误关页面（IndexedDB 草稿）：</strong>每次改完停顿 250 毫秒，浏览器会自动在本地存一份草稿（按目录、库、表、标签页隔离开）。不小心刷了网页或关了浏览器，下次再进这张表会弹出「发现未保存草稿」，让你选恢复、导出或删除——恢复不会自动写库，核对完按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 才真正提交。</li>
           <li><strong>多人同时改不静默覆盖（409 冲突）：</strong>保存时会核对每一行的版本号。如果别人刚改了同一条记录，保存会被安全拦住，并弹出对比窗口列出「你打开时的原值 / 服务器现在的值 / 你改的值」，每个字段让你自己勾选留谁的，合并完再按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存。</li>
@@ -1139,8 +1139,9 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
               <tr><th>快捷键</th><th>在哪按</th><th>有什么用</th></tr>
             </thead>
             <tbody>
-              <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>页面任意处</td><td>光标直接跳进左侧「搜索表名」框</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>页面任意处</td><td>聚焦左侧「搜索表名」框（侧栏折叠成图标轨时自动弹出搜表浮层）；在搜表框按 <kbd>↓</kbd> 直达候选表</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>结果展示 / 表结构</td><td>保存当前所有待提交的表格修改或表结构变更</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>本地文件会话</td><td>将本地 E / Excel / CSV 文件的修改直接按原格式写回磁盘</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>结果展示</td><td>撤销上一步 / 重做编辑（最多保留 50 步）</td></tr>
               <tr><td><kbd>F5</kbd></td><td>页面任意处</td><td>手动刷新当前表与库数据</td></tr>
               <tr><td><kbd>?</kbd></td><td>非输入状态</td><td>弹出快捷键速查表</td></tr>

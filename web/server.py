@@ -31,7 +31,24 @@ from web.manual_docs import serve_manual_response
 
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
+MAX_SELECT_LIMIT = 100000
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
+_LOCAL_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$", re.IGNORECASE)
+_HOST_UNSAFE_RE = re.compile(r"[@\s\x00-\x1f]")
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+def _is_valid_local_host(host: str) -> bool:
+    if not isinstance(host, str) or not host or _HOST_UNSAFE_RE.search(host):
+        return False
+    match = _LOCAL_HOST_RE.fullmatch(host)
+    if not match:
+        return False
+    if match.group(1) is not None:
+        port = int(match.group(1))
+        if not 1 <= port <= 65535:
+            return False
+    return True
 
 
 def _definition_json(definition: TableDefinition) -> dict[str, Any]:
@@ -161,6 +178,8 @@ class RTDBWebApp:
         columns_value = query.get("columns", [None])[0]
         columns = columns_value.split(",") if columns_value else None
         limit = _parse_int(query.get("limit", [None])[0], "limit", default=None, minimum=0)
+        if limit is not None and limit > MAX_SELECT_LIMIT:
+            raise APIError(400, f"limit must not exceed {MAX_SELECT_LIMIT}")
         offset = _parse_int(query.get("offset", [None])[0], "offset", default=0, minimum=0) or 0
         try:
             rows = table.select(where, columns=columns, order_by=order_by, limit=limit, offset=offset)
@@ -264,32 +283,47 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, payload: Any) -> None:
         raw_body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         body, compressed = self._maybe_gzip(raw_body)
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        if compressed:
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def _send_error(self, error: Exception) -> None:
-        if isinstance(error, APIError):
-            self._send_json(error.status, {"error": error.message, "details": error.details})
-        elif isinstance(error, (ValueError, TypeError, SchemaError, StorageError)):
-            self._send_json(422, {"error": str(error)})
-        else:
-            self._send_json(500, {"error": "internal server error", "details": str(error)})
+        if isinstance(error, _CLIENT_DISCONNECT_ERRORS):
+            self.close_connection = True
+            return
+        try:
+            if isinstance(error, APIError):
+                self._send_json(error.status, {"error": error.message, "details": error.details})
+            elif isinstance(error, (ValueError, TypeError, SchemaError, StorageError)):
+                self._send_json(422, {"error": str(error)})
+            else:
+                self._send_json(500, {"error": "internal server error", "details": str(error)})
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def _json_body(self) -> Any:
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            raise APIError(501, "Transfer-Encoding is not supported; send Content-Length")
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except (ValueError, TypeError) as exc:
             raise APIError(400, "Content-Length must be a non-negative integer") from exc
         if length < 0:
             raise APIError(400, "Content-Length must be a non-negative integer")
+        if length > 0 and self.headers.get("Content-Type") is not None:
+            if self.headers.get_content_type() != "application/json":
+                raise APIError(415, "Content-Type must be application/json")
         if length > MAX_JSON_BYTES:
             raise APIError(413, "request body is too large")
         old_timeout = self.connection.gettimeout()
@@ -306,14 +340,24 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise APIError(400, "request body must be valid UTF-8 JSON") from exc
 
     def _route(self) -> tuple[str, list[str], Mapping[str, list[str]]]:
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            raise APIError(501, "Transfer-Encoding is not supported; send Content-Length")
         # 对齐 SQLite Web 安全策略：限制本机 Host 并拒绝跨站 Origin 访问。
         host = self.headers.get("Host", "")
+        if _HOST_UNSAFE_RE.search(host):
+            raise APIError(403, "disallowed Host")
         if self.server.server_address[0] in ("127.0.0.1", "::1"):
-            if urlsplit("http://" + host).hostname not in ("127.0.0.1", "localhost", "::1"):
+            if not _is_valid_local_host(host):
                 raise APIError(403, "disallowed Host")
         origin = self.headers.get("Origin")
-        if origin and (not host or urlsplit(origin).netloc != host):
-            raise APIError(403, "cross-origin access is not allowed")
+        if origin:
+            try:
+                origin_netloc = urlsplit(origin).netloc
+            except ValueError as exc:
+                raise APIError(403, "cross-origin access is not allowed") from exc
+            if not host or origin_netloc != host:
+                raise APIError(403, "cross-origin access is not allowed")
         parsed = urlsplit(self.path)
         parts = [unquote(item) for item in parsed.path.split("/") if item]
         return parsed.path, parts, parse_qs(parsed.query, keep_blank_values=True)
@@ -370,7 +414,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             _, parts, _ = self._route()
             payload = self._json_body()
             if parts == ["api", "schemas"]:
-                name = payload.get("head", {}).get("eng_name") if isinstance(payload, Mapping) else None
+                head = payload.get("head") if isinstance(payload, Mapping) else None
+                name = head.get("eng_name") if isinstance(head, Mapping) else None
                 if not isinstance(name, str):
                     raise APIError(400, "head.eng_name is required")
                 self._send_json(201, self.app.save_definition(name, payload, replace=False))

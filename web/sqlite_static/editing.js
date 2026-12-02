@@ -15,8 +15,13 @@ function restoreEdit(redo = false) {
   const source = redo ? editRedo : editUndo, destination = redo ? editUndo : editRedo;
   if (!source.length) { notice(redo ? "没有可重做的修改" : "没有可撤销的修改"); return; }
   destination.push(editSnapshot()); const snapshot = source.pop();
+  const dirtyRecords = new Set();
+  for (const edit of state.pendingEdits.values()) dirtyRecords.add(edit.record);
+  for (const edit of snapshot.edits) dirtyRecords.add(edit.record);
   state.records = [...snapshot.records]; state.pendingEdits.clear();
-  for (const record of state.records) record.row = structuredClone(record.baseline);
+  for (const record of state.records) {
+    if (dirtyRecords.has(record) && record.baseline) record.row = structuredClone(record.baseline);
+  }
   for (const edit of snapshot.edits) setPendingCell(edit.record, edit.column, edit.raw, false);
   clearGridSelection(); rebindAddedChartSeries(); renderGrid(); drawChart();
   localDrafts.schedule();

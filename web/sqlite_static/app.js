@@ -386,22 +386,28 @@ el("chart-mode").value = state.chartMode;
 function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, collapseThreshold, collapsedSize = 0, cssVariable, collapsedClass, direction = 1 }) {
   const splitter = el(id), panel = el(panelId), root = document.documentElement;
   const storageKey = `rtdb.layout.${id}`;
-  let value = defaultSize, drag = null, lastExpanded = defaultSize;
+  let preferredSize = defaultSize, value = defaultSize, drag = null, lastExpanded = defaultSize;
   try {
     const saved = localStorage.getItem(storageKey);
-    if (saved !== null && saved.trim() !== "" && Number.isFinite(Number(saved)) && Number(saved) >= 0) value = Number(saved);
+    if (saved !== null && saved.trim() !== "" && Number.isFinite(Number(saved)) && Number(saved) >= 0) {
+      preferredSize = Number(saved);
+      value = preferredSize;
+    }
   } catch { /* Layout remains usable when browser storage is unavailable. */ }
   const bounds = () => {
     const min = minimum();
     return { min, max: Math.max(min, maximum()) };
   };
-  const save = () => { try { localStorage.setItem(storageKey, String(value)); } catch { /* Optional persistence. */ } };
+  const save = () => { try { localStorage.setItem(storageKey, String(preferredSize)); } catch { /* Optional persistence. */ } };
   const notifyResize = () => { requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); };
-  const apply = (next) => {
+  const apply = (next, { remember = true } = {}) => {
     const { min, max } = bounds();
     const collapsed = next <= collapseThreshold;
     value = collapsed ? collapsedSize : Math.round(Math.max(min, Math.min(max, next)));
-    if (!collapsed && value >= min) lastExpanded = value;
+    if (remember) {
+      preferredSize = collapsed ? collapsedSize : Math.round(Math.max(min, next));
+    }
+    if (!collapsed && value >= min) lastExpanded = remember ? preferredSize : Math.max(min, lastExpanded);
     if (value === 0 && panel.contains(document.activeElement)) splitter.focus({ preventScroll: true });
     root.style.setProperty(cssVariable, `${value}px`);
     root.classList.toggle(collapsedClass, collapsed);
@@ -417,7 +423,7 @@ function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, colla
     if (!drag) return;
     const previous = drag;
     drag = null;
-    if (commit) { save(); notifyResize(); } else apply(previous.initial);
+    if (commit) { save(); notifyResize(); } else apply(previous.initialPreferred, { remember: true });
     splitter.classList.remove("is-dragging");
     root.classList.remove(`resizing-${axis}`);
     if (splitter.hasPointerCapture(previous.pointerId)) splitter.releasePointerCapture(previous.pointerId);
@@ -432,7 +438,7 @@ function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, colla
     event.preventDefault();
     splitter.focus({ preventScroll: true });
     splitter.setPointerCapture(event.pointerId);
-    drag = { pointerId: event.pointerId, start: position(event), initial: value };
+    drag = { pointerId: event.pointerId, start: position(event), initial: value, initialPreferred: preferredSize };
     splitter.classList.add("is-dragging");
     root.classList.add(`resizing-${axis}`);
   });
@@ -461,14 +467,14 @@ function setupSplitter({ id, panelId, axis, defaultSize, minimum, maximum, colla
     save();
     notifyResize();
   });
-  apply(value);
+  apply(preferredSize, { remember: false });
   const observer = new ResizeObserver(() => {
-    if (splitter.getClientRects().length && !drag) apply(value);
+    if (splitter.getClientRects().length && !drag) apply(preferredSize, { remember: false });
   });
   observer.observe(splitter.parentElement);
   return {
     toggle: () => { apply(value > collapsedSize ? collapsedSize : (lastExpanded || defaultSize)); save(); notifyResize(); },
-    expand: () => { apply(value > collapsedSize ? value : (lastExpanded || defaultSize)); save(); notifyResize(); },
+    expand: () => { apply(value > collapsedSize ? preferredSize : (lastExpanded || defaultSize)); save(); notifyResize(); },
     reset: () => { apply(defaultSize); save(); notifyResize(); }
   };
 }
@@ -765,10 +771,16 @@ async function request(path, method = "GET", body, timing = null, { allowBackgro
   if(response.status===202&&payload.task){
     const started=performance.now(),result=await backgroundTasks.follow({...payload.task,draftKey:taskSubmission?.draftKey,draftRevision:taskSubmission?.draftRevision});
     if(timing){timing.request_ms+=performance.now()-started;Object.assign(timing,backgroundTasks.lastTimings||{});}
-    if (mutating) state.writeSeq = (state.writeSeq || 0) + 1;
+    if (mutating) {
+      state.writeSeq = (state.writeSeq || 0) + 1;
+      if (scoped && state.efileSession) localEfile.markDirty(true);
+    }
     return result;
   }
-  if (mutating) state.writeSeq = (state.writeSeq || 0) + 1;
+  if (mutating) {
+    state.writeSeq = (state.writeSeq || 0) + 1;
+    if (scoped && state.efileSession) localEfile.markDirty(true);
+  }
   return payload;
 }
 const tablePath = (actionName, name = state.table) => `tables/${encodeURIComponent(name)}/${actionName}`;
@@ -1611,7 +1623,13 @@ const tableOrderStore = {
   save(names) {
     try {
       const all = JSON.parse(localStorage.getItem(TABLE_ORDER_STORAGE_KEY) || "{}");
-      all[this.scopeKey()] = names;
+      const key = this.scopeKey();
+      delete all[key];
+      all[key] = names;
+      const keys = Object.keys(all);
+      if (keys.length > 80) {
+        for (const oldKey of keys.slice(0, keys.length - 80)) delete all[oldKey];
+      }
       localStorage.setItem(TABLE_ORDER_STORAGE_KEY, JSON.stringify(all));
     } catch { /* 忽略本地存储异常 */ }
   },
@@ -1638,8 +1656,20 @@ const tableOrderStore = {
     this.save(names);
     return true;
   },
-  moveStep(name, delta) {
+  moveStep(name, delta, visibleNames = null) {
     const names = this.sortTables(state.tables).map((item) => item.name);
+    if (Array.isArray(visibleNames) && visibleNames.length) {
+      const vIdx = visibleNames.indexOf(name);
+      const vNext = vIdx + delta;
+      if (vIdx < 0 || vNext < 0 || vNext >= visibleNames.length) return false;
+      const peerName = visibleNames[vNext];
+      const idxA = names.indexOf(name);
+      const idxB = names.indexOf(peerName);
+      if (idxA < 0 || idxB < 0) return false;
+      [names[idxA], names[idxB]] = [names[idxB], names[idxA]];
+      this.save(names);
+      return true;
+    }
     const idx = names.indexOf(name);
     const next = idx + delta;
     if (idx < 0 || next < 0 || next >= names.length) return false;
@@ -1654,14 +1684,29 @@ const tableOrderStore = {
 const sidebarIndicator = {
   el: null,
   ready: false,
+  lastY: null,
+  lastH: null,
   observer: null,
   ensure(listEl) {
     if (!listEl) return null;
     listEl.classList.add("has-indicator");
     if (!this.el || this.el.parentElement !== listEl) {
-      this.el = node("div", null, "nav-indicator");
-      this.el.setAttribute("aria-hidden", "true");
+      if (!this.el) {
+        this.el = node("div", null, "nav-indicator");
+        this.el.setAttribute("aria-hidden", "true");
+      }
+      if (this.ready && this.lastY !== null && this.lastH !== null) {
+        this.el.style.transition = "none";
+        this.el.style.transform = `translate3d(0, ${this.lastY}px, 0)`;
+        this.el.style.height = `${this.lastH}px`;
+        this.el.style.opacity = "1";
+        this.el.classList.add("is-ready");
+      }
       listEl.prepend(this.el);
+      if (this.ready && this.lastY !== null) {
+        this.el.getBoundingClientRect();
+        this.el.style.transition = "";
+      }
     }
     if (!this.observer && typeof ResizeObserver !== "undefined") {
       this.observer = new ResizeObserver(() => this.sync(true));
@@ -1681,11 +1726,13 @@ const sidebarIndicator = {
     const listRect = listEl.getBoundingClientRect();
     const itemRect = activeEl.getBoundingClientRect();
     if (!itemRect.height) return;
-    const y = itemRect.top - listRect.top + listEl.scrollTop;
-    const noAnim = instant || !this.ready;
+    const y = Math.round(itemRect.top - listRect.top + listEl.scrollTop);
+    const h = Math.round(itemRect.height);
+    const unchanged = this.ready && this.lastY === y && this.lastH === h;
+    const noAnim = instant || !this.ready || unchanged;
     if (noAnim) ind.style.transition = "none";
-    ind.style.transform = `translate3d(0, ${Math.round(y)}px, 0)`;
-    ind.style.height = `${Math.round(itemRect.height)}px`;
+    ind.style.transform = `translate3d(0, ${y}px, 0)`;
+    ind.style.height = `${h}px`;
     ind.style.opacity = "1";
     ind.classList.add("is-ready");
     if (noAnim) {
@@ -1693,6 +1740,8 @@ const sidebarIndicator = {
       ind.style.transition = "";
       this.ready = true;
     }
+    this.lastY = y;
+    this.lastH = h;
   }
 };
 
@@ -1709,7 +1758,11 @@ function filteredTables() {
     [item.name, chineseName(item.definition?.head || { eng_name: item.name, chn_name: "" })].some((name) => el("exact-match").checked ? !query || name.toLowerCase() === query : name.toLowerCase().includes(query)));
 }
 function renderTables() {
-  const target = el("table-list"); target.replaceChildren(); const visible = filteredTables();
+  const target = el("table-list");
+  const focusedEntry = target.contains(document.activeElement) ? document.activeElement?.closest(".table-entry") : null;
+  const focusedTableName = focusedEntry?.dataset?.tableName || null;
+  const scrollTopBefore = target.scrollTop;
+  target.replaceChildren(); const visible = filteredTables();
   el("table-count").textContent = `${visible.length} / ${state.tables.length} 表`;
   const railCount = el("rail-tables-count");
   if (railCount) railCount.textContent = String(state.tables.length);
@@ -1725,6 +1778,8 @@ function renderTables() {
     handle.setAttribute("aria-hidden", "true");
     handle.innerHTML = '<svg viewBox="0 0 12 16"><circle cx="4" cy="3.5" r="1.15"/><circle cx="8" cy="3.5" r="1.15"/><circle cx="4" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="4" cy="12.5" r="1.15"/><circle cx="8" cy="12.5" r="1.15"/></svg>';
     handle.onpointerdown = () => { entry.draggable = true; };
+    handle.onpointerup = () => { entry.draggable = false; };
+    handle.onpointercancel = () => { entry.draggable = false; };
     entry.addEventListener("dragstart", (event) => {
       if (!entry.draggable) { event.preventDefault(); return; }
       draggingTableName = item.name;
@@ -1774,6 +1829,11 @@ function renderTables() {
     button.title = item.error || item.name;
     entry.append(handle, checkbox, button);
     target.append(entry);
+  }
+  target.scrollTop = scrollTopBefore;
+  if (focusedTableName) {
+    const restored = target.querySelector(`.table-entry[data-table-name="${CSS.escape(focusedTableName)}"] .table-item`);
+    if (restored && !restored.disabled) restored.focus({ preventScroll: true });
   }
   sidebarIndicator.ensure(target);
   requestAnimationFrame(() => sidebarIndicator.sync(false));
@@ -1943,11 +2003,33 @@ const localEfile = {
       xls: "application/vnd.ms-excel"
     }[kind] || "application/octet-stream";
   },
+  markDirty(flag = true) {
+    if (!state.efileSession) return;
+    state.efileSession.dirtyOnDisk = Boolean(flag);
+    this.syncToolbar();
+  },
   syncToolbar() {
     const active = this.isActive();
+    const dirty = Boolean(state.efileSession?.dirtyOnDisk);
     const saveBtn = el("save-local-efile");
     const closeBtn = el("close-local-efile");
-    if (saveBtn) saveBtn.hidden = !active;
+    if (saveBtn) {
+      saveBtn.hidden = !active;
+      saveBtn.classList.toggle("is-dirty", active && dirty);
+      let dot = saveBtn.querySelector(".local-file-dirty-dot");
+      if (active && dirty) {
+        if (!dot) {
+          dot = node("span", "●", "local-file-dirty-dot");
+          dot.setAttribute("aria-hidden", "true");
+          dot.style.cssText = "color:var(--warning,#f59e0b);font-size:9px;margin-left:4px;line-height:1;";
+          saveBtn.append(dot);
+        }
+        saveBtn.title = `${t("localFile.saveTitle") || "保存修改回本地文件"}（有未落盘修改 · Ctrl+Shift+S）`;
+      } else {
+        if (dot) dot.remove();
+        saveBtn.title = `${t("localFile.saveTitle") || "保存修改回本地文件"} (Ctrl+Shift+S)`;
+      }
+    }
     if (closeBtn) closeBtn.hidden = !active;
     const newTableBtn = el("new-table");
     if (newTableBtn) {
@@ -2023,6 +2105,7 @@ const localEfile = {
       encoding: result.encoding || "",
       database: result.database || "efile_session.db",
       handle: handle || null,
+      dirtyOnDisk: false,
       previousDatabase,
       previousTable
     };
@@ -2058,6 +2141,7 @@ const localEfile = {
         const writable = await sess.handle.createWritable();
         await writable.write(bytes);
         await writable.close();
+        this.markDirty(false);
         const msg = `已原地保存回本地文件：${outName}`;
         notice(msg); log(msg);
         return;
@@ -2067,6 +2151,7 @@ const localEfile = {
       }
     }
     downloadBytes(bytes, outName, mime);
+    this.markDirty(false);
     const msg = `已导出保存本地文件：${outName}`;
     notice(msg); log(msg);
   },
@@ -2082,6 +2167,7 @@ const localEfile = {
     const sess = state.efileSession;
     if (!sess) return;
     if (!await discardSchema() || !await discardCellEdits()) return;
+    if (sess.dirtyOnDisk && !await confirmAction("退出本地文件", `本地文件「${sess.filename}」有尚未写回磁盘的修改，直接退出将丢失这些更改。确认退出？`)) return;
     const { previousDatabase, previousTable, filename } = sess;
     await this.detach();
     if (previousDatabase) {
@@ -2118,6 +2204,16 @@ const VISIBLE_FIELDS_STORAGE_KEY = "rtdb.grid.visibleFields.v1";
 function tableLayoutScopeKey(tableName = state.table) {
   return `${state.historyScope || "default"}::${state.database || ""}::${tableName || ""}`;
 }
+function columnWidthKey(tableName = state.table, colName = "") {
+  return `${tableLayoutScopeKey(tableName)}::${colName}`;
+}
+window.columnWidthKey = columnWidthKey;
+function getSavedColumnWidth(tableName, colName) {
+  const map = loadColumnWidths();
+  const tName = tableName || "_";
+  const v = map[columnWidthKey(tableName, colName)] ?? map[`${tName}::${colName}`] ?? map[`${tName}:${colName}`];
+  return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null;
+}
 function loadSavedVisibleFields(columns) {
   if (!state.table || !columns?.length) return null;
   try {
@@ -2153,10 +2249,10 @@ function resetTableGridLayout() {
     localStorage.setItem(VISIBLE_FIELDS_STORAGE_KEY, JSON.stringify(vMap));
   } catch { /* 忽略 */ }
   const wMap = loadColumnWidths();
-  const prefix = `${state.table}::`;
+  const prefixes = [`${tableLayoutScopeKey()}::`, `${state.table}::`, `${state.table}:`];
   let clearedWidth = false;
   for (const k of Object.keys(wMap)) {
-    if (k.startsWith(prefix)) { delete wMap[k]; clearedWidth = true; }
+    if (prefixes.some((p) => k.startsWith(p))) { delete wMap[k]; clearedWidth = true; }
   }
   if (clearedWidth) {
     try { localStorage.setItem(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(wMap)); } catch { /* 忽略 */ }
@@ -2590,7 +2686,9 @@ function scrollToGridColumn(engName) {
   if (typeof virtualGrid !== "undefined" && virtualGrid.active) {
     const keysCount = cols.filter((c) => c.primary_key).length;
     if (colIdx >= keysCount) {
-      const targetLeft = Math.max(0, (colIdx - keysCount) * virtualGrid.columnWidth - Math.floor(gridWrap.clientWidth * 0.25));
+      const { offsets } = virtualGrid.columnWidths(cols);
+      const frozenW = offsets[keysCount] || 0;
+      const targetLeft = Math.max(0, (offsets[colIdx] || 0) - frozenW - Math.floor(gridWrap.clientWidth * 0.25));
       gridWrap.scrollLeft = targetLeft;
       renderGrid(true);
     }
@@ -2912,7 +3010,7 @@ function openRowContextMenu(event, record, index) {
   setDisabled("export-json", !hasTable || !hasQuery);
   const hasCellSelection = Boolean(gridSelectionModel());
   setDisabled("copy-cells", !hasCellSelection);
-  setDisabled("paste-cells", !hasTable || !state.editable || !hasCellSelection);
+  setDisabled("paste-cells", !hasTable || !state.editable || isReadOnlyDatabase() || !hasCellSelection);
   setDisabled("delete-selected", !state.editable || !rowIndexes.length);
   setDisabled("clear-table", !hasTable || pending || isReadOnlyDatabase());
   menu.querySelector('[data-action="delete-selected"]').title = !state.editable ? "当前查询结果不可删除，请切换到完整表查询" : rowIndexes.length
@@ -3323,22 +3421,43 @@ function parseClipboardMatrix(text) {
 }
 async function pasteClipboardText(text) {
   requireTable();
-  if (!state.editable) throw new Error("当前查询结果只读，不能粘贴修改");
+  if (!state.editable || isReadOnlyDatabase()) throw new Error("当前查询结果或数据库只读，不能粘贴修改");
   const matrix = parseClipboardMatrix(text), model = gridSelectionModel();
   if (!matrix.length || !model) throw new Error("请先选择粘贴起点或目标区域");
   const columns = visibleGridColumns(), anchorRow = model.rows[0], anchorColumn = model.columnIndexes[0], changes = [];
   let skippedKeys = 0;
-  for (let rowOffset = 0; rowOffset < matrix.length; rowOffset++) {
-    const record = state.records[anchorRow + rowOffset];
-    if (!record) throw new Error(`粘贴区域超出当前页（第 ${rowOffset + 1} 行没有对应记录）`);
-    for (let columnOffset = 0; columnOffset < matrix[rowOffset].length; columnOffset++) {
-      const column = columns[anchorColumn + columnOffset];
-      if (!column) throw new Error(`粘贴区域超出当前显示字段（第 ${columnOffset + 1} 列没有对应字段）`);
-      const raw = matrix[rowOffset][columnOffset];
-      if (isReadOnlyKey(record, column)) { skippedKeys++; continue; }
-      try { parseCellValue(column, raw); }
-      catch (error) { throw new Error(`第 ${rowOffset + 1} 行“${column.eng_name}”字段值无效：${error.message}`); }
-      changes.push({ record, column, raw });
+  const singleValue = matrix.length === 1 && matrix[0].length === 1;
+  const multiTarget = model.rows.length > 1 || model.columnIndexes.length > 1;
+  if (singleValue && multiTarget) {
+    // 支持 Excel 式 1×1 单值粘贴填充整个多格选区
+    const raw = matrix[0][0];
+    const useCellSet = state.selectedCells.size > 0;
+    for (const rowIndex of model.rows) {
+      const record = state.records[rowIndex];
+      if (!record) continue;
+      for (const colIndex of model.columnIndexes) {
+        const column = columns[colIndex];
+        if (!column) continue;
+        if (useCellSet && !state.selectedCells.has(cellSelectionKey(rowIndex, column.eng_name))) continue;
+        if (isReadOnlyKey(record, column)) { skippedKeys++; continue; }
+        try { parseCellValue(column, raw); }
+        catch (error) { throw new Error(`“${column.eng_name}”字段值无效：${error.message}`); }
+        changes.push({ record, column, raw });
+      }
+    }
+  } else {
+    for (let rowOffset = 0; rowOffset < matrix.length; rowOffset++) {
+      const record = state.records[anchorRow + rowOffset];
+      if (!record) throw new Error(`粘贴区域超出当前页（第 ${rowOffset + 1} 行没有对应记录）`);
+      for (let columnOffset = 0; columnOffset < matrix[rowOffset].length; columnOffset++) {
+        const column = columns[anchorColumn + columnOffset];
+        if (!column) throw new Error(`粘贴区域超出当前显示字段（第 ${columnOffset + 1} 列没有对应字段）`);
+        const raw = matrix[rowOffset][columnOffset];
+        if (isReadOnlyKey(record, column)) { skippedKeys++; continue; }
+        try { parseCellValue(column, raw); }
+        catch (error) { throw new Error(`第 ${rowOffset + 1} 行“${column.eng_name}”字段值无效：${error.message}`); }
+        changes.push({ record, column, raw });
+      }
     }
   }
   if (!changes.length) throw new Error("粘贴区域只包含 KEY 列，没有可修改的字段");
@@ -3512,8 +3631,8 @@ function renderGrid(windowOnly=false) {
           await queryRows({ reset: true, order: nextOrder });
         });
         if (!virtualGrid.active) {
-          const widthKey = `${state.table || "_"}:${column.eng_name}`;
-          const savedW = loadColumnWidths()[widthKey];
+          const widthKey = columnWidthKey(state.table || "_", column.eng_name);
+          const savedW = getSavedColumnWidth(state.table || "_", column.eng_name);
           if (savedW) { header.style.width = `${savedW}px`; header.style.minWidth = `${savedW}px`; }
           const resizer = node("span", null, "col-resize-handle");
           resizer.setAttribute("aria-hidden", "true");
@@ -3522,23 +3641,50 @@ function renderGrid(windowOnly=false) {
             event.stopPropagation();
             header.style.width = ""; header.style.minWidth = "";
             saveColumnWidth(widthKey, null);
+            saveColumnWidth(`${state.table || "_"}::${column.eng_name}`, null);
+            saveColumnWidth(`${state.table || "_"}:${column.eng_name}`, null);
           };
           resizer.onpointerdown = (event) => {
+            if (!event.isPrimary || event.button !== 0) return;
             event.preventDefault(); event.stopPropagation();
             const startX = event.clientX, startW = header.getBoundingClientRect().width;
+            const pointerId = event.pointerId;
+            let ended = false;
             resizer.classList.add("is-resizing");
+            try { resizer.setPointerCapture?.(pointerId); } catch { /* 忽略捕获异常 */ }
             const onMove = (moveEv) => {
+              if (moveEv.pointerId !== pointerId) return;
               const nextW = Math.max(56, Math.min(640, Math.round(startW + (moveEv.clientX - startX))));
               header.style.width = `${nextW}px`; header.style.minWidth = `${nextW}px`;
             };
-            const onUp = () => {
+            const cleanup = (commit = true) => {
+              if (ended) return;
+              ended = true;
               resizer.classList.remove("is-resizing");
+              resizer.removeEventListener("pointermove", onMove);
+              resizer.removeEventListener("pointerup", onUp);
+              resizer.removeEventListener("pointercancel", onCancel);
+              resizer.removeEventListener("lostpointercapture", onLost);
               document.removeEventListener("pointermove", onMove);
               document.removeEventListener("pointerup", onUp);
-              saveColumnWidth(widthKey, Math.round(header.getBoundingClientRect().width));
+              document.removeEventListener("pointercancel", onCancel);
+              window.removeEventListener("blur", onCancel);
+              try {
+                if (resizer.hasPointerCapture?.(pointerId)) resizer.releasePointerCapture(pointerId);
+              } catch { /* 忽略释放异常 */ }
+              if (commit) saveColumnWidth(widthKey, Math.round(header.getBoundingClientRect().width));
             };
+            const onUp = (upEv) => { if (upEv.pointerId === pointerId) cleanup(true); };
+            const onCancel = () => cleanup(true);
+            const onLost = () => cleanup(true);
+            resizer.addEventListener("pointermove", onMove);
+            resizer.addEventListener("pointerup", onUp);
+            resizer.addEventListener("pointercancel", onCancel);
+            resizer.addEventListener("lostpointercapture", onLost);
             document.addEventListener("pointermove", onMove);
             document.addEventListener("pointerup", onUp);
+            document.addEventListener("pointercancel", onCancel);
+            window.addEventListener("blur", onCancel);
           };
           header.append(resizer);
         }
@@ -3571,11 +3717,12 @@ function renderGrid(windowOnly=false) {
         cell.classList.toggle("cell-selected", state.selectedCells.has(cellSelectionKey(index, column.eng_name)));
         cell.onpointerdown = (event) => { startCellSelection(event, index, columnIndex); };
         renderGridCellValue(record, column, cell);
-        if (state.editable && !isReadOnlyKey(record, column)) cell.ondblclick = (event) => {
+        if (state.editable && !isReadOnlyDatabase() && !isReadOnlyKey(record, column)) cell.ondblclick = (event) => {
           if (event.target.closest(".cell-editor, .cell-toggle") || state.busy) return;
           event.preventDefault();
           if (!inlineCellInput(record, column, index, cell)) run(() => openRow("edit", record));
         };
+        else cell.ondblclick = null;
         children.push(cell);
       });
       row.replaceChildren(...children);
@@ -5602,16 +5749,14 @@ function drawChart() {
   if (!available && !model.series.length && state.records.length && numericColumns().length) {
     const quickBtn = action(t("chart.quickPlot"), () => {
       const cols = numericColumns().slice(0, 4);
-      if (!cols.length) return;
-      state.chartPinned = false;
-      state.chartCleared = false;
-      state.chartMode = "columns";
-      el("chart-mode").value = "columns";
+      if (!cols.length || !state.records.length) return;
+      const indexes = state.records.map((_r, idx) => idx);
+      const selection = { mode: "columns", indexes, fields: cols, columnCount: cols.length, cells: new Set() };
       state.chartFields = new Set(cols.map((c) => c.eng_name));
-      state.selected = new Set(state.records.map((_r, idx) => idx));
+      state.selected = new Set(indexes);
       state.selectedColumns.clear(); state.selectedCells.clear();
       paintGridSelection();
-      drawChart();
+      run(() => addSelectionCurves(selection, "left"));
     }, "secondary small chart-quick-plot");
     emptyBox.append(node("br"), quickBtn);
   }
@@ -6152,6 +6297,7 @@ const fieldAccordion = {
     } catch { /* 忽略存储异常 */ }
     const setOpen = (next, persist = true) => {
       group.classList.toggle("is-open", next);
+      el("table-sidebar")?.classList.toggle("fields-collapsed", !next);
       btn.setAttribute("aria-expanded", String(next));
       if (persist) { try { localStorage.setItem(FIELD_ACCORDION_KEY, next ? "1" : "0"); } catch { /* 忽略 */ } }
     };
@@ -6161,15 +6307,19 @@ const fieldAccordion = {
 };
 fieldAccordion.init();
 
-/* ④ 折叠图标轨浮出式菜单 (Flyout Popover · 防裁切 + 150ms 延迟关闭容错) */
+/* ④ 折叠图标轨浮出式菜单 (Flyout Popover · 防裁切 + 悬停/点击锁定 + 局部刷新保留搜索与滚动) */
 const sidebarFlyout = {
   mode: null,
   trigger: null,
   closeTimer: null,
   searchQuery: "",
+  openedByHoverAt: 0,
+  locked: false,
+  renderedMode: null,
   isOpen() { return Boolean(el("sidebar-flyout") && !el("sidebar-flyout").hidden); },
   cancelClose() { if (this.closeTimer) { clearTimeout(this.closeTimer); this.closeTimer = null; } },
   scheduleClose(delay = 150) {
+    if (this.locked) return;
     this.cancelClose();
     this.closeTimer = setTimeout(() => this.close(), delay);
   },
@@ -6183,38 +6333,47 @@ const sidebarFlyout = {
     });
     this.mode = null;
     this.trigger = null;
+    this.locked = false;
+    this.openedByHoverAt = 0;
+  },
+  titleText() {
+    return this.mode === "tables"
+      ? `数据表 (${state.tables.length})`
+      : `显示字段 (${state.fields.size} / ${state.resultColumns.length})`;
   },
   position(triggerEl) {
     const box = el("sidebar-flyout");
     if (!box || !triggerEl) return;
     const r = triggerEl.getBoundingClientRect();
     box.hidden = false;
+    box.style.maxHeight = "";
     const bh = box.offsetHeight || 280;
     const bw = box.offsetWidth || 276;
-    const top = Math.min(window.innerHeight - bh - 8, Math.max(48, r.top));
-    const left = Math.min(window.innerWidth - bw - 8, r.right + 6);
+    const top = Math.max(48, Math.min(window.innerHeight - bh - 8, r.top));
+    const left = Math.max(8, Math.min(window.innerWidth - bw - 8, r.right + 6));
     box.style.top = `${Math.round(top)}px`;
     box.style.left = `${Math.round(left)}px`;
+    box.style.maxHeight = `${Math.max(160, Math.round(window.innerHeight - top - 12))}px`;
   },
   render() {
     const box = el("sidebar-flyout");
     if (!box || !this.mode) return;
     box.replaceChildren();
     const head = node("div", null, "sidebar-flyout-head");
-    head.append(
-      node("span", this.mode === "tables" ? `数据表 (${state.tables.length})` : `显示字段 (${state.fields.size} / ${state.resultColumns.length})`),
-      action("×", () => this.close(), "icon")
-    );
+    const titleSpan = node("span", this.titleText(), "sidebar-flyout-title");
+    head.append(titleSpan, action("×", () => this.close(), "icon"));
     const search = node("input", null, "sidebar-flyout-search");
     search.type = "search";
     search.value = this.searchQuery;
     search.placeholder = this.mode === "tables" ? "搜索表名…" : "过滤字段…";
-    search.oninput = () => { this.searchQuery = search.value; this.renderList(listEl); };
     const listEl = node("div", null, "sidebar-flyout-list");
+    search.oninput = () => { this.searchQuery = search.value; this.renderList(listEl); };
     this.renderList(listEl);
     box.append(head, search, listEl);
+    this.renderedMode = this.mode;
   },
   renderList(listEl) {
+    const prevScrollTop = listEl.scrollTop;
     listEl.replaceChildren();
     const q = this.searchQuery.trim().toLowerCase();
     if (this.mode === "tables") {
@@ -6237,6 +6396,7 @@ const sidebarFlyout = {
         };
         listEl.append(btn);
       }
+      listEl.scrollTop = prevScrollTop;
       return;
     }
     const cols = state.resultColumns.filter((col) => {
@@ -6263,23 +6423,44 @@ const sidebarFlyout = {
       row.append(cb, stack, node("small", displayColumnType(col), "field-type"));
       listEl.append(row);
     }
+    listEl.scrollTop = prevScrollTop;
   },
-  open(mode, triggerEl) {
+  open(mode, triggerEl, { fromHover = false, lock = false } = {}) {
     this.cancelClose();
     if (!document.documentElement.classList.contains("sidebar-collapsed")) return;
+    const wasSameOpen = this.isOpen() && this.mode === mode;
     if (this.mode !== mode) this.searchQuery = "";
     this.mode = mode;
     this.trigger = triggerEl;
+    if (lock) {
+      this.locked = true;
+      this.openedByHoverAt = 0;
+    } else if (fromHover) {
+      if (!wasSameOpen) {
+        this.openedByHoverAt = performance.now();
+        this.locked = false;
+      }
+    }
     document.querySelectorAll(".rail-icon-btn[data-flyout]").forEach((btn) => {
       const active = btn === triggerEl;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-expanded", String(active));
     });
-    this.render();
+    if (!wasSameOpen || this.renderedMode !== mode) this.render();
+    else this.refresh();
     this.position(triggerEl);
   },
   refresh() {
     if (!this.isOpen() || !this.trigger) return;
+    const box = el("sidebar-flyout");
+    const listEl = box?.querySelector(".sidebar-flyout-list");
+    const titleEl = box?.querySelector(".sidebar-flyout-title");
+    if (box && listEl && titleEl && this.renderedMode === this.mode) {
+      titleEl.textContent = this.titleText();
+      this.renderList(listEl);
+      this.position(this.trigger);
+      return;
+    }
     this.render();
     this.position(this.trigger);
   },
@@ -6290,12 +6471,23 @@ const sidebarFlyout = {
     box.addEventListener("mouseleave", () => this.scheduleClose(160));
     document.querySelectorAll(".rail-icon-btn[data-flyout]").forEach((btn) => {
       const mode = btn.dataset.flyout;
-      btn.addEventListener("mouseenter", () => this.open(mode, btn));
+      btn.addEventListener("mouseenter", () => {
+        if (this.locked && this.mode === mode) { this.cancelClose(); return; }
+        this.open(mode, btn, { fromHover: true });
+      });
       btn.addEventListener("mouseleave", () => this.scheduleClose(160));
       btn.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (this.isOpen() && this.mode === mode) this.close();
-        else this.open(mode, btn);
+        if (this.isOpen() && this.mode === mode) {
+          if (!this.locked && (performance.now() - this.openedByHoverAt) <= 350) {
+            this.locked = true;
+            this.cancelClose();
+            return;
+          }
+          this.close();
+        } else {
+          this.open(mode, btn, { lock: true });
+        }
       });
     });
     el("rail-new-table-btn")?.addEventListener("click", () => {
@@ -6448,6 +6640,11 @@ document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" || event.altKey || event.isComposing || document.querySelector("dialog[open]")) return;
   event.preventDefault();
   if (state.busy) return;
+  if (event.shiftKey && localEfile.isActive()) {
+    document.activeElement?.blur();
+    run(() => localEfile.save());
+    return;
+  }
   if (el("tab-schema").classList.contains("active")) { if (state.schemaDirty) run(saveSchema); else notice("表结构没有待保存修改"); }
   else if (hasPendingData()) { document.activeElement?.blur(); run(saveCellEdits); }
   else notice("没有待保存修改");
@@ -6512,6 +6709,13 @@ el("table-filter").addEventListener("keydown", (event) => {
     event.preventDefault();
     el("table-filter").value = "";
     renderTables();
+  } else if (event.key === "ArrowDown") {
+    const firstBtn = el("table-list")?.querySelector(".table-item:not(:disabled)");
+    if (firstBtn) {
+      event.preventDefault();
+      firstBtn.focus({ preventScroll: true });
+      firstBtn.scrollIntoView({ block: "nearest" });
+    }
   } else if (event.key === "Enter") {
     const first = filteredTables().find((item) => !item.orphan && item.selectable !== false);
     if (first && first.name !== state.table) {
@@ -6532,6 +6736,30 @@ if (el("local-efile-input")) {
     if (file) void run(() => localEfile.loadFile(file, null));
   };
 }
+/* 工作区拖放本地 E / Excel / CSV 文件直接打开 */
+(() => {
+  const dropZone = document.querySelector(".workspace") || document.body;
+  const supportedRe = /\.(e|qs|dt|txt|dat|xlsx|xlsm|xls|csv|tsv)$/i;
+  const hasFiles = (event) => Boolean(event.dataTransfer && [...(event.dataTransfer.types || [])].includes("Files"));
+  dropZone.addEventListener("dragover", (event) => {
+    if (draggingTableName || !hasFiles(event) || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  dropZone.addEventListener("drop", (event) => {
+    if (draggingTableName || !hasFiles(event) || document.querySelector("dialog[open]")) return;
+    const files = [...(event.dataTransfer.files || [])];
+    const target = files.find((f) => supportedRe.test(f.name || ""));
+    if (!target) return;
+    event.preventDefault();
+    if (state.busy) { notice("正在处理，请稍候再操作"); return; }
+    void run(async () => {
+      if (!await discardSchema() || !await discardCellEdits()) return;
+      if (state.efileSession?.dirtyOnDisk && !await confirmAction("打开新本地文件", `当前本地文件「${state.efileSession.filename}」有尚未写回磁盘的修改，切换将丢失更改。确认继续？`)) return;
+      await localEfile.loadFile(target, null);
+    });
+  });
+})();
 if (el("theme-picker-btn")) el("theme-picker-btn").onclick = (event) => { event.stopPropagation(); dbQuickSwitcher.close(); themePicker.toggle(); };
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".db-switcher-wrap")) dbQuickSwitcher.close();
@@ -6628,7 +6856,8 @@ el("table-list").addEventListener("keydown", (event) => {
   if (event.altKey && state.table) {
     event.preventDefault();
     const delta = event.key === "ArrowDown" ? 1 : -1;
-    if (tableOrderStore.moveStep(state.table, delta)) renderTables();
+    const visibleNames = filteredTables().map((item) => item.name);
+    if (tableOrderStore.moveStep(state.table, delta, visibleNames)) renderTables();
     return;
   }
   const selectable = filteredTables().filter((item) => !item.orphan && item.selectable !== false);
@@ -6642,7 +6871,9 @@ el("table-list").addEventListener("keydown", (event) => {
     run(async () => {
       if (await discardSchema() && await discardCellEdits()) {
         await selectTable(target.name);
-        el("table-list").querySelector(".table-entry.active")?.scrollIntoView({ block: "nearest" });
+        const activeRow = el("table-list").querySelector(".table-entry.active");
+        activeRow?.scrollIntoView({ block: "nearest" });
+        activeRow?.querySelector(".table-item")?.focus({ preventScroll: true });
       }
     });
   }
@@ -6650,6 +6881,15 @@ el("table-list").addEventListener("keydown", (event) => {
 document.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !event.isComposing && !document.querySelector("dialog[open]")) {
     event.preventDefault();
+    if (document.documentElement.classList.contains("sidebar-collapsed")) {
+      const railBtn = el("rail-tables-btn");
+      if (railBtn && typeof sidebarFlyout !== "undefined") {
+        sidebarFlyout.open("tables", railBtn, { lock: true });
+        const searchInput = el("sidebar-flyout")?.querySelector(".sidebar-flyout-search");
+        if (searchInput) { searchInput.focus({ preventScroll: true }); searchInput.select(); }
+      }
+      return;
+    }
     el("table-filter").focus({ preventScroll: true });
     el("table-filter").select();
   }
@@ -6963,7 +7203,7 @@ function applyAutoRefreshSchedule() {
   }
   const seconds = currentAutoRefreshSeconds();
   updateAutoRefreshStatus();
-  if (seconds) {
+  if (seconds && !document.hidden) {
     state.timer = setInterval(() => {
       updateAutoRefreshStatus();
       if (!autoRefreshPauseReason()) run(() => queryRows({ silent: true }));
@@ -6988,9 +7228,17 @@ if (el("auto-refresh-custom")) {
     }
   });
 }
-document.addEventListener("visibilitychange", updateAutoRefreshStatus);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearInterval(state.timer);
+    state.timer = null;
+    updateAutoRefreshStatus();
+  } else {
+    applyAutoRefreshSchedule();
+  }
+});
 document.addEventListener("keydown", (event) => { if (event.key === "F5") { event.preventDefault(); if (!document.querySelector("dialog[open]")) run(refresh); } });
-window.addEventListener("beforeunload", (event) => { void localDrafts.flush(true);if (state.schemaDirty || hasPendingData()) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("beforeunload", (event) => { void localDrafts.flush(true);if (state.schemaDirty || hasPendingData() || state.efileSession?.dirtyOnDisk) { event.preventDefault(); event.returnValue = ""; } });
 window.addEventListener('pagehide',()=>{void localDrafts.flush(true);localDrafts.announce('bye');});
 let chartResizeFrame;
 el("last-refresh").ondblclick = () => uiPerformance.show();
@@ -7009,8 +7257,11 @@ i18n.onChange(() => {
   const fsBtn = el("bottom-toggle-fullscreen");
   if (fsBtn) {
     const isFs = document.documentElement.classList.contains("bottom-fullscreen");
-    fsBtn.textContent = isFs ? (t("st.btnExitFullscreen") || "还原") : (t("st.btnFullscreen") || "全屏");
+    const label = isFs ? (t("st.btnExitFullscreen") || "还原") : (t("st.btnFullscreen") || "全屏");
+    fsBtn.title = isFs ? `${label} (Esc)` : `${label} (Esc 退出)`;
+    fsBtn.setAttribute("aria-label", label);
   }
+  localEfile.syncToolbar();
 });
 if (window.rtdbSampleTrends) {
   window.rtdbSampleTrends.init({

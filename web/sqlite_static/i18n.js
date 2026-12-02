@@ -1454,6 +1454,11 @@
     "#data-grid",
     "#table-list",
     "#field-list",
+    "#sidebar-flyout .sidebar-flyout-list",
+    "#ops-db-body",
+    "#ops-tasks-body",
+    "#st-points-body",
+    "#st-stats-bar",
     "#logs",
     "#performance-results tbody",
     "#task-history-grid tbody",
@@ -1583,10 +1588,13 @@
 
   function applyDom(root = document.body || document.documentElement) {
     if (!root || applying) return;
+    const isFullDoc = root === document.body || root === document.documentElement;
     applying = true;
     try {
-      document.documentElement.lang = currentLang;
-      document.title = t("app.docTitle");
+      if (isFullDoc) {
+        document.documentElement.lang = currentLang;
+        document.title = t("app.docTitle");
+      }
       if (root.nodeType === 1) {
         if (isExcludedElement(root)) return;
         applyAttrsToElement(root);
@@ -1606,8 +1614,10 @@
         if (node.nodeType === 1) applyAttrsToElement(node);
         else if (node.nodeType === 3) applyTextNode(node);
       }
-      const select = document.getElementById("lang-select");
-      if (select && select.value !== currentLang) select.value = currentLang;
+      if (isFullDoc) {
+        const select = document.getElementById("lang-select");
+        if (select && select.value !== currentLang) select.value = currentLang;
+      }
     } finally {
       applying = false;
     }
@@ -1618,6 +1628,7 @@
     if (persist) {
       try { localStorage.setItem(LANG_STORAGE_KEY, currentLang); } catch { /* 忽略本地存储异常 */ }
     }
+    syncObserver();
     applyDom(document.body || document.documentElement);
     listeners.forEach((cb) => {
       try { cb(currentLang); } catch { /* 忽略监听器异常 */ }
@@ -1632,6 +1643,11 @@
 
   let observerScheduled = false;
   const pendingRoots = new Set();
+  function dedupeRoots(roots) {
+    const list = roots.filter((item) => item && item.isConnected);
+    if (list.length <= 1) return list;
+    return list.filter((item) => !list.some((other) => other !== item && other.contains(item)));
+  }
   function scheduleApply(target) {
     if (applying || currentLang === "zh-CN") return;
     pendingRoots.add(target || document.body);
@@ -1639,31 +1655,41 @@
     observerScheduled = true;
     requestAnimationFrame(() => {
       observerScheduled = false;
-      const targets = [...pendingRoots];
+      const targets = dedupeRoots([...pendingRoots]);
       pendingRoots.clear();
+      if (currentLang === "zh-CN") return;
       for (const item of targets) {
         if (item && item.isConnected) applyDom(item);
       }
     });
   }
 
-  function startObserver() {
+  let domObserver = null;
+  function syncObserver() {
+    if (currentLang === "zh-CN") {
+      if (domObserver) domObserver.disconnect();
+      pendingRoots.clear();
+      return;
+    }
     if (!document.body || typeof MutationObserver !== "function") return;
-    const observer = new MutationObserver((mutations) => {
-      if (applying || currentLang === "zh-CN") return;
-      for (const m of mutations) {
-        if (m.type === "characterData") {
-          const parent = m.target.parentElement;
-          if (parent && !isExcludedElement(parent)) scheduleApply(parent);
-        } else if (m.type === "childList") {
-          for (const added of m.addedNodes) {
-            if (added.nodeType === 1 && !isExcludedElement(added)) scheduleApply(added);
-            else if (added.nodeType === 3 && added.parentElement && !isExcludedElement(added.parentElement)) scheduleApply(added.parentElement);
+    if (!domObserver) {
+      domObserver = new MutationObserver((mutations) => {
+        if (applying || currentLang === "zh-CN") return;
+        for (const m of mutations) {
+          if (m.type === "characterData") {
+            const parent = m.target.parentElement;
+            if (parent && !isExcludedElement(parent)) scheduleApply(parent);
+          } else if (m.type === "childList") {
+            for (const added of m.addedNodes) {
+              if (added.nodeType === 1 && !isExcludedElement(added)) scheduleApply(added);
+              else if (added.nodeType === 3 && added.parentElement && !isExcludedElement(added.parentElement)) scheduleApply(added.parentElement);
+            }
           }
         }
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+    }
+    domObserver.disconnect();
+    domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 
   window.rtdbI18n = {
@@ -1680,11 +1706,11 @@
     document.documentElement.lang = currentLang;
     const select = document.getElementById("lang-select");
     if (select && select.value !== currentLang) select.value = currentLang;
-    // 默认简体中文与 HTML 源码一致，启动时跳过首次全量 DOM 遍历
+    // 默认简体中文与 HTML 源码一致，启动时跳过首次全量 DOM 遍历与 MutationObserver
     if (currentLang !== "zh-CN") {
       applyDom(document.body || document.documentElement);
     }
-    startObserver();
+    syncObserver();
   };
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot, { once: true });
