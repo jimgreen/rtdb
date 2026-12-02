@@ -128,12 +128,13 @@
     .doc-btn.primary:hover { color: #fff; filter: brightness(1.06); }
     .doc-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-    /* 主体两栏 */
+    /* 主体两栏（左侧悬浮目录 + 右侧标准 A4 210mm 纸张版面） */
     .doc-shell {
       display: grid;
-      grid-template-columns: 248px minmax(0, 1fr);
-      gap: 20px;
-      max-width: 1320px;
+      grid-template-columns: 242px minmax(0, 210mm);
+      justify-content: center;
+      gap: 22px;
+      max-width: calc(242px + 210mm + 64px);
       margin: 0 auto;
       padding: 18px 20px 48px;
       align-items: start;
@@ -190,14 +191,79 @@
       color: var(--text-muted);
     }
 
-    /* 正文区域 */
+    /* 正文区域：严格按标准 A4 纸张宽度（210mm）排版，所见即所打 */
     .doc-main {
+      width: 210mm;
+      max-width: 100%;
       background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 30px 36px 40px;
-      box-shadow: var(--shadow-md);
+      border-radius: 6px;
+      padding: 18mm 16mm 20mm;
+      box-shadow: 0 12px 34px rgba(15, 23, 42, 0.10);
       min-width: 0;
+    }
+    .print-only { display: none; }
+    .cover-bar {
+      height: 5px;
+      width: 68px;
+      border-radius: 999px;
+      background: var(--accent-grad);
+      margin-bottom: 14px;
+    }
+    .cover-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 16px;
+      margin-top: 14px;
+      padding: 10px 14px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 12.2px;
+      color: var(--text-secondary);
+    }
+    .cover-meta-grid strong { color: var(--text-primary); }
+    .print-toc {
+      margin: 0;
+      padding: 6mm 0 0;
+    }
+    .print-toc h2 {
+      font-size: 16pt;
+      margin: 0 0 12pt;
+      padding-bottom: 6pt;
+      border-bottom: 2px solid #3b6ef0;
+    }
+    .print-toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      columns: 1;
+    }
+    .print-toc-list li {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 4.5pt 2pt;
+      border-bottom: 1px dotted #cbd5e1;
+      font-size: 10pt;
+      color: #1e293b;
+      margin: 0;
+    }
+    .print-toc-list li.is-sub {
+      padding-left: 20pt;
+      font-size: 9.2pt;
+      color: #475569;
+    }
+    .print-toc-num {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #3b6ef0;
+      min-width: 24px;
+    }
+    .print-toc-hint {
+      margin-left: auto;
+      font-size: 8.5pt;
+      color: #64748b;
     }
 
     /* 文档头 */
@@ -482,44 +548,147 @@
       color: var(--text-muted);
     }
 
-    @media (max-width: 920px) {
-      .doc-shell { grid-template-columns: 1fr; padding: 12px; }
+    @media (max-width: 1080px) {
+      .doc-shell { grid-template-columns: 1fr; padding: 12px; max-width: 100%; }
       .doc-toc { position: static; max-height: none; }
-      .doc-main { padding: 18px 16px 26px; }
-      .spec-grid { grid-template-columns: 1fr; }
+      .doc-main { width: 100%; padding: 18px 16px 26px; }
+      .spec-grid, .cover-meta-grid { grid-template-columns: 1fr; }
     }
 
-    /* 打印与 PDF 排版规则 */
+    /* 国际标准 A4 (210mm × 297mm) 打印与 PDF 排版规则 */
     @page {
-      size: A4;
-      margin: 14mm 12mm 14mm 12mm;
+      size: A4 portrait;
+      margin: 16mm 14mm 16mm 14mm;
+    }
+    @page :first {
+      margin: 18mm 16mm 16mm 16mm;
     }
     @media print {
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
       body {
         background: #ffffff !important;
-        font-size: 10pt;
-        line-height: 1.56;
+        font-size: 9.5pt;
+        line-height: 1.54;
         color: #0f172a;
       }
       .doc-topbar, .doc-toc { display: none !important; }
+      .print-only { display: block !important; }
       .doc-shell { display: block; max-width: none; padding: 0; margin: 0; }
-      .doc-main { border: 0; box-shadow: none; padding: 0; border-radius: 0; }
-      section.chapter { margin-top: 16pt; padding-top: 10pt; }
-      h2, h3, .step-title { break-after: avoid; page-break-after: avoid; }
+      .doc-main {
+        width: auto;
+        max-width: none;
+        border: 0;
+        box-shadow: none;
+        padding: 0;
+        border-radius: 0;
+      }
+      /* 第 1 页：独立标准 A4 封面页 */
+      .doc-hero {
+        min-height: 248mm;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 18mm 10mm 10mm;
+        margin: 0;
+        border: 1.5px solid #dbe3f0;
+        border-top: 6px solid #3b6ef0;
+        border-radius: 4px;
+        break-after: page;
+        page-break-after: always;
+      }
+      .doc-hero h1 { font-size: 24pt; line-height: 1.3; margin: 10pt 0 12pt; }
+      .doc-hero-desc { font-size: 10.5pt; line-height: 1.72; }
+      .cover-footer-note {
+        margin-top: 18pt;
+        padding-top: 10pt;
+        border-top: 1px solid #cbd5e1;
+        display: flex;
+        justify-content: space-between;
+        font-size: 9pt;
+        color: #64748b;
+      }
+      /* 第 2 页：纸质目录页 */
+      .print-toc {
+        break-after: page;
+        page-break-after: always;
+      }
+      section.chapter {
+        margin-top: 14pt;
+        padding-top: 10pt;
+      }
+      section.chapter#sec-tutorials,
+      section.chapter#sec-api,
+      section.chapter#sec-summary {
+        break-before: page;
+        page-break-before: always;
+        border-top: 0;
+        margin-top: 0;
+        padding-top: 0;
+      }
+      h2 { font-size: 14pt; margin: 0 0 8pt; }
+      h3 { font-size: 11.2pt; margin: 11pt 0 5pt; }
+      p { margin: 0 0 6pt; }
+      ul, ol { margin: 0 0 8pt; }
+      li { margin-bottom: 3pt; }
+      h2, h3, .step-title, .tutorial-head { break-after: avoid; page-break-after: avoid; }
       pre, table, .callout, .arch-figure, .spec-card, figure.shot, .step-card {
         break-inside: avoid;
         page-break-inside: avoid;
       }
-      .tutorial-box { padding: 10pt 12pt; margin: 10pt 0; }
-      .table-wrap { overflow: visible; }
+      .tutorial-box {
+        padding: 8pt 10pt;
+        margin: 8pt 0 12pt;
+        border-radius: 6px;
+      }
+      .tutorial-head { padding-bottom: 6pt; margin-bottom: 6pt; }
+      .tutorial-head h3 { font-size: 11.5pt; }
+      .tutorial-goal { font-size: 9pt; margin-bottom: 6pt; }
+      .step-card {
+        margin: 6pt 0;
+        padding: 7pt 9pt;
+        border-radius: 6px;
+      }
+      .step-title { font-size: 9.8pt; margin-bottom: 3pt; }
+      .step-card p { font-size: 8.9pt; line-height: 1.48; margin-bottom: 4pt; }
+      figure.shot {
+        margin: 6pt 0 9pt;
+        padding: 5pt;
+        box-shadow: none;
+        border-radius: 5px;
+      }
+      /* 精准限高：每张 A4 纸可稳稳排入 2 个完整图文步骤卡片，杜绝半页白板 */
+      figure.shot img {
+        max-height: 82mm;
+        width: auto;
+        max-width: 100%;
+        margin: 0 auto;
+      }
+      figure.shot figcaption {
+        margin-top: 4pt;
+        font-size: 8.2pt;
+        line-height: 1.38;
+      }
+      table { font-size: 8.6pt; }
+      th, td { padding: 4.5pt 6.5pt; }
+      .table-wrap { overflow: visible; margin: 6pt 0 9pt; }
       pre {
+        margin: 6pt 0 9pt;
+        padding: 7pt 9pt;
+        font-size: 8.3pt;
+        line-height: 1.48;
         white-space: pre-wrap;
         word-break: break-word;
         background: #f8fafc !important;
         color: #0f172a !important;
         border: 1px solid #cbd5e1 !important;
       }
-      figure.shot img { max-height: 118mm; width: auto; max-width: 100%; margin: 0 auto; }
+      .spec-grid { gap: 6pt; margin: 6pt 0 9pt; }
+      .spec-card { padding: 6.5pt 8pt; }
+      .spec-card h4 { font-size: 9.5pt; margin-bottom: 2.5pt; }
+      .spec-card p { font-size: 8.5pt; line-height: 1.45; }
       a { color: #1d4ed8; text-decoration: none; }
     }
   </style>
@@ -535,7 +704,7 @@
         </svg>
       </span>
       <span class="doc-brand-title">RTDB 软件说明书</span>
-      <span class="doc-brand-sub">图文实操版 · 含 6 大示例教学</span>
+      <span class="doc-brand-sub">A4 标准打印版 (210×297 mm)</span>
     </div>
     <nav class="doc-actions" aria-label="文档操作">
       <a class="doc-btn" href="/" title="返回 RTDB 管理终端">
@@ -548,11 +717,11 @@
       </a>
       <a id="btn-download-pdf" class="doc-btn primary" href="/manual/download?format=pdf" download="RTDB软件说明书.pdf">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
-        <span>下载 PDF</span>
+        <span>下载 A4 PDF</span>
       </a>
       <button type="button" class="doc-btn" onclick="window.print()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-        <span>打印</span>
+        <span>打印 A4</span>
       </button>
     </nav>
   </header>
@@ -584,18 +753,54 @@
 
     <main class="doc-main">
       <div class="doc-hero">
-        <div class="doc-hero-kicker">RTDB USER MANUAL · 实时数据库与浏览器管理终端</div>
-        <h1>RTDB 实时数据库与 Web 管理终端软件说明书</h1>
-        <p class="doc-hero-desc">
-          这是一份写给现场工程人员、调度调试员和研发同事看的实操手册。全书用直白的话讲清楚 RTDB 用来干什么、怎么启动、每个按钮点了会怎样，并配了真实界面截图和 6 套从头做到尾的示例教学，照着做一遍就能上手。
-        </p>
-        <div class="meta-strip">
-          <span><strong>运行前提：</strong>Python 3.10+（标准库直接跑，含对象列需 <code>msgpack&gt;=1</code>）</span>
-          <span><strong>常用地址：</strong>SQLite 管理终端 <code>127.0.0.1:8878</code> / 统一入口 <code>:8877</code></span>
-          <span><strong>支持文件：</strong><code>.db</code> / <code>dbdef</code> / <code>.e</code> / <code>.xlsx/.xls</code> / <code>.csv</code> / <code>.json</code></span>
-          <span><strong>离线阅读：</strong>本 HTML 已内置全部高清截图，下载后断网双击即可看全</span>
+        <div>
+          <div class="cover-bar"></div>
+          <div class="doc-hero-kicker">RTDB USER MANUAL · A4 标准打印版（210mm × 297mm）</div>
+          <h1>RTDB 实时数据库与 Web 管理终端<br>软件说明书</h1>
+          <p class="doc-hero-desc">
+            这是一份写给现场工程人员、调度调试员和研发同事看的实操手册。全书用直白的话讲清楚 RTDB 用来干什么、怎么启动、每个按钮点了会怎样，并配了 34 张真实运行界面截图和 6 套从头做到尾的示例教学，照着做一遍就能上手；页面与导出 PDF 均严格按标准 A4 纸张版式设计，可直接双面打印装订成册。
+          </p>
+        </div>
+        <div>
+          <div class="cover-meta-grid">
+            <span><strong>运行前提：</strong>Python 3.10+（标准库直接跑，含对象列需 <code>msgpack&gt;=1</code>）</span>
+            <span><strong>默认端口：</strong>SQLite 主管理终端 <code>8878</code> / 统一入口 <code>8877</code></span>
+            <span><strong>支持引擎：</strong>SQLite 多表 / File-Mapped mmap / Redis</span>
+            <span><strong>支持格式：</strong><code>.db</code> / <code>dbdef</code> / <code>.e</code> / <code>.xlsx/.xls</code> / <code>.csv</code> / <code>.json</code></span>
+            <span><strong>界面能力：</strong>14 套主题 · 中/英/俄三语 · 虚拟表格 · 双轴曲线</span>
+            <span><strong>版面规格：</strong>ISO 216 A4 纵向（210×297 mm），适配黑白/彩色打印</span>
+          </div>
+          <div class="cover-footer-note print-only">
+            <span>RTDB 实时数据库与 Web 管理终端 · 技术文档</span>
+            <span>版本：v1.0（A4 印刷装订版）</span>
+          </div>
         </div>
       </div>
+
+      <!-- 纸质打印专用目录页（屏幕阅读时左侧已有悬浮目录，打印/PDF 自动展开为独立目录页） -->
+      <nav class="print-toc print-only" aria-label="打印目录">
+        <h2>目 录</h2>
+        <ul class="print-toc-list">
+          <li><span class="print-toc-num">01</span><span>项目背景、设计目的与产品特征</span><span class="print-toc-hint">痛点 · 目标 · 特征</span></li>
+          <li><span class="print-toc-num">02</span><span>总体架构与安装启动</span><span class="print-toc-hint">架构图 · 启动命令 · 参数</span></li>
+          <li><span class="print-toc-num">03</span><span>界面布局与侧边栏用法</span><span class="print-toc-hint">全景图 · 6 项侧栏交互</span></li>
+          <li><span class="print-toc-num">04</span><span>多库管理与本地文件会话</span><span class="print-toc-hint">工作区 · E/Excel/CSV</span></li>
+          <li><span class="print-toc-num">05</span><span>数据浏览、编辑与 SQL 查询</span><span class="print-toc-hint">虚拟表格 · 草稿 · 409 冲突</span></li>
+          <li><span class="print-toc-num">06</span><span>表结构迁移、曲线与采样点</span><span class="print-toc-hint">安全迁移 · 索引 · 双轴图</span></li>
+          <li><span class="print-toc-num">07</span><span>运维诊断、审计日志与任务</span><span class="print-toc-hint">体检 · 事务回执 · 按日日志</span></li>
+          <li><span class="print-toc-num">08</span><span>主题、多语言与快捷键</span><span class="print-toc-hint">14 套主题 · 三语 · 快捷键</span></li>
+          <li><span class="print-toc-num">09</span><span>示例教学（6 大场景 · 25 步全截图）</span><span class="print-toc-hint">手把手跟练</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.1</span><span>示例教学 1：从零新建数据库、建表、修改数据并安全保存（5 步 5 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.2</span><span>示例教学 2：多行 SQL 筛选、收藏常用语句、看执行计划并导出 CSV（4 步 4 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.3</span><span>示例教学 3：绘制双轴彩色曲线，并实现图上改数与表格联动（4 步 4 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.4</span><span>示例教学 4：给已有数据的表加字段、配索引、预检迁移并落盘（4 步 4 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.5</span><span>示例教学 5：高效侧边栏工作流：52px 图标轨、浮出菜单、调表序、换肤（4 步 4 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.6</span><span>示例教学 6：配置实时采样点、做运维体检并查审计日志（4 步 4 图）</span></li>
+          <li><span class="print-toc-num">10</span><span>REST API 与 Python SDK 常用示例</span><span class="print-toc-hint">接口速查 · 代码示例</span></li>
+          <li><span class="print-toc-num">11</span><span>常见问题与安全边界</span><span class="print-toc-hint">排障对照表</span></li>
+          <li><span class="print-toc-num">12</span><span>项目总结</span><span class="print-toc-hint">落地价值 · 边界取舍 · 维护建议</span></li>
+        </ul>
+      </nav>
 
       <!-- =====================================================================
            第 1 章：项目背景、设计目的与产品特征

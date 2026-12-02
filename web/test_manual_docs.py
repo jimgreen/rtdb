@@ -32,7 +32,8 @@ class ManualDocsRouteTests(unittest.TestCase):
                     self.assertIn("text/html", resp.headers.get("Content-Type", ""))
                     self.assertIsNone(resp.headers.get("Content-Disposition"))
                     body = resp.read().decode("utf-8")
-                    self.assertIn("RTDB 实时数据库与 Web 管理终端软件说明书", body)
+                    self.assertIn("RTDB 实时数据库与 Web 管理终端", body)
+                    self.assertIn("A4 标准打印版", body)
                     self.assertIn("项目背景、设计目的与产品特征", body)
                     self.assertIn("项目总结", body)
                     self.assertNotIn("{{IMG:", body)
@@ -69,6 +70,13 @@ class ManualDocsRouteTests(unittest.TestCase):
                 pdf_bytes = resp.read()
                 self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
                 self.assertGreater(len(pdf_bytes), 100_000)
+                # 校验 PDF 尺寸符合标准 ISO A4（595.28 × 841.89 pt）
+                import re
+                boxes = re.findall(rb"/MediaBox\s*\[\s*([0-9.\-]+)\s+([0-9.\-]+)\s+([0-9.\-]+)\s+([0-9.\-]+)\s*\]", pdf_bytes)
+                self.assertTrue(boxes, "PDF 缺少 MediaBox")
+                x0, y0, x1, y1 = (float(v) for v in boxes[0])
+                self.assertAlmostEqual(abs(x1 - x0), 595.28, delta=3.0)
+                self.assertAlmostEqual(abs(y1 - y0), 841.89, delta=3.0)
 
             # 6) 非法格式返回 400
             with self.assertRaises(urllib.error.HTTPError) as ctx400:

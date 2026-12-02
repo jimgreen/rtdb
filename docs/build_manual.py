@@ -15,7 +15,7 @@ DOCS_DIR = Path(__file__).resolve().parent
 if str(DOCS_DIR) not in sys.path:
     sys.path.insert(0, str(DOCS_DIR))
 
-from build_manual_pdf import build_manual_pdf
+from build_manual_pdf import build_manual_pdf, inspect_pdf_a4
 
 TEMPLATE_PATH = DOCS_DIR / "manual_template.html"
 ASSETS_DIR = DOCS_DIR / "assets"
@@ -56,7 +56,8 @@ def main() -> int:
     html_path, img_count = build_manual_html()
     print(f"已编译离线单文件 HTML: {html_path} ({html_path.stat().st_size:,} 字节，内联 {img_count} 张实景截图)")
     pdf_path = build_manual_pdf(html_path, OUTPUT_PDF, timeout=90)
-    print(f"已渲染高清 A4 矢量 PDF: {pdf_path} ({pdf_path.stat().st_size:,} 字节)")
+    pages, (w, h) = inspect_pdf_a4(pdf_path)
+    print(f"已渲染标准 A4 矢量 PDF: {pdf_path} ({pdf_path.stat().st_size:,} 字节，共 {pages} 页，尺寸 {w:.1f}×{h:.1f} pt)")
     return 0
 
 
