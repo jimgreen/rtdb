@@ -1,5 +1,6 @@
 """Resumable E uploads with disk-backed plans and per-table commit receipts."""
 from contextlib import closing
+import base64
 import codecs
 import copy
 import hashlib
@@ -8,7 +9,35 @@ import math
 import re
 import sqlite3
 
-import msgpack
+try:
+    import msgpack
+except ImportError:  # pragma: no cover - 无可选依赖时的纯标准库回退
+    msgpack = None
+
+
+def _pack_digest_item(item) -> bytes:
+    """将行或序列元数据编码为稳定的摘要字节流（无 msgpack 时安全回退到标准库）。"""
+    if msgpack is not None:
+        return msgpack.packb(item, use_bin_type=True)
+
+    def _encode(val):
+        if val is None:
+            return ['N']
+        if isinstance(val, bool):
+            return ['B', val]
+        if isinstance(val, int):
+            return ['I', val]
+        if isinstance(val, float):
+            return ['F', repr(val)]
+        if isinstance(val, bytes):
+            return ['Y', base64.b64encode(val).decode('ascii')]
+        if isinstance(val, str):
+            return ['S', val]
+        if isinstance(val, (tuple, list)):
+            return ['L', [_encode(v) for v in val]]
+        return ['R', repr(val)]
+
+    return json.dumps(_encode(item), separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 from core import TableDefinition, SchemaError
 from core.definition_files import normalize_definition_labels
 from core.stream_efile import events
@@ -76,10 +105,10 @@ def revision(connection, definition, data_name):
     digest = hashlib.sha256(fingerprint(definition.to_mapping()).encode())
     for index, row in enumerate(connection.execute(f'SELECT _pos,{fields(definition)} FROM {quote(data_name)} ORDER BY _pos')):
         if index % 1000 == 0: checkpoint('核对表版本', index)
-        value = msgpack.packb(row, use_bin_type=True)
+        value = _pack_digest_item(row)
         digest.update(len(value).to_bytes(8, 'big')); digest.update(value)
     high = connection.execute('SELECT seq FROM sqlite_sequence WHERE name=?', (data_name,)).fetchone()
-    digest.update(msgpack.packb(high))
+    digest.update(_pack_digest_item(high))
     return digest.hexdigest()
 
 
@@ -88,7 +117,10 @@ def decoded(definition, raw):
     for column, cell in zip(definition.columns, raw):
         kind = column.data_type.lower()
         if cell is not None:
-            if kind in _OBJECT: cell = msgpack.unpackb(cell, raw=False, strict_map_key=False)
+            if kind in _OBJECT:
+                if msgpack is None:
+                    raise APIError(422, '读取结构化字段需要安装 msgpack>=1')
+                cell = msgpack.unpackb(cell, raw=False, strict_map_key=False)
             elif kind in _BOOL: cell = bool(cell)
             elif kind in _FLOAT: cell = float(cell)
         result[column.eng_name] = cell

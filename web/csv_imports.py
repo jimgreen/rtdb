@@ -1,11 +1,41 @@
 """Bounded CSV validation on disk, followed by an atomic table import."""
 from contextlib import closing
+import base64
 import csv
 import hashlib
 import json
 import math
 import sqlite3
-import msgpack
+
+try:
+    import msgpack
+except ImportError:  # pragma: no cover - 无可选依赖时的纯标准库回退
+    msgpack = None
+
+
+def _pack_digest_item(item) -> bytes:
+    """将行元组序列化为用于 SHA-256 摘要计算的稳定字节流。"""
+    if msgpack is not None:
+        return msgpack.packb(item, use_bin_type=True)
+
+    def _encode(val):
+        if val is None:
+            return ['N']
+        if isinstance(val, bool):
+            return ['B', val]
+        if isinstance(val, int):
+            return ['I', val]
+        if isinstance(val, float):
+            return ['F', repr(val)]
+        if isinstance(val, bytes):
+            return ['Y', base64.b64encode(val).decode('ascii')]
+        if isinstance(val, str):
+            return ['S', val]
+        if isinstance(val, (tuple, list)):
+            return ['L', [_encode(v) for v in val]]
+        return ['R', repr(val)]
+
+    return json.dumps(_encode(item), separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 from core.sqlite_db import _INT, _FLOAT, _BOOL, _OBJECT
 from .errors import APIError
@@ -36,7 +66,7 @@ def revision(table,connection):
     selection = fields if table.native else '_pos,' + fields
     for number,row in enumerate(connection.execute(f'SELECT {selection} FROM {table._data_sql} ORDER BY {table._row_order}')):
         if number%1000==0:checkpoint('核对目标表版本',number)
-        value=msgpack.packb(row,use_bin_type=True)
+        value=_pack_digest_item(row)
         digest.update(len(value).to_bytes(8,'big'));digest.update(value)
     return digest.hexdigest()
 

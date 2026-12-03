@@ -763,7 +763,7 @@
         </div>
         <div>
           <div class="cover-meta-grid">
-            <span><strong>运行前提：</strong>Python 3.10+（标准库直接跑，含对象列需 <code>msgpack&gt;=1</code>）</span>
+            <span><strong>运行前提：</strong>Python 3.11+（标准库直接跑，可选依赖见 <code>pyproject.toml</code> / <code>requirements.txt</code>）</span>
             <span><strong>默认端口：</strong>SQLite 主管理终端 <code>8878</code> / 统一入口 <code>8877</code></span>
             <span><strong>支持引擎：</strong>SQLite 多表 / File-Mapped mmap / Redis</span>
             <span><strong>支持格式：</strong><code>.db</code> / <code>dbdef</code> / <code>.e</code> / <code>.xlsx/.xls</code> / <code>.csv</code> / <code>.json</code></span>
@@ -906,7 +906,7 @@
         </div>
 
         <h3>2.1 安装与启动命令</h3>
-        <p>只需要本机有 Python 3.10+ 即可启动（如果表里有 <code>list/dict/json</code> 列，额外 <code>pip install msgpack</code>）：</p>
+        <p>只需要本机有 <strong>Python 3.11+</strong> 即可零依赖启动（详见根目录 <code>pyproject.toml</code>；如需支持 <code>list/dict/json</code> 结构化列或 Excel 增强，可执行 <code>pip install -r requirements.txt</code> 或 <code>pip install -e ".[full]"</code>）：</p>
         <pre><code># 方式一：启动 SQLite 主管理终端（推荐，默认端口 8878）
 cd D:\codex\rtdb
 python -m web.sqlite_server --host 127.0.0.1 --port 8878 --workspace-dir D:\codex\workspace
