@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import closing, contextmanager, nullcontext
@@ -199,13 +200,37 @@ _DATABASE_SIDE_FILES = ('-wal', '-shm')
 _MAX_DATABASE_UPLOAD_BYTES = 16 * 1024 * 1024
 
 
+_LISTED_DB_CACHE = {}
+_LISTED_DB_CACHE_LOCK = threading.Lock()
+
+
 def is_native_database(path):
     """Recognize explicitly registered external SQLite databases."""
     return sqlite_filename(path.name) and native_database(path)
 
 
 def is_listed_database(path, schema_dir=None):
-    return path.is_file() and (is_rtdb_database_file(path, schema_dir) or is_native_database(path))
+    if not path.is_file():
+        return False
+    try:
+        st = path.stat()
+        cache_key = (str(path), str(schema_dir) if schema_dir is not None else '', st.st_mtime_ns, st.st_size)
+    except OSError:
+        return False
+    with _LISTED_DB_CACHE_LOCK:
+        cached = _LISTED_DB_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        listed = bool(is_rtdb_database_file(path, schema_dir) or is_native_database(path))
+    except sqlite3.OperationalError:
+        # 单个库被外部进程持锁写入时，不让整个工作区目录列举崩溃；标准 .db 文件先安全放行且不缓存
+        return bool(_DATABASE_FILE_RE.fullmatch(path.name))
+    with _LISTED_DB_CACHE_LOCK:
+        if len(_LISTED_DB_CACHE) >= 512:
+            _LISTED_DB_CACHE.clear()
+        _LISTED_DB_CACHE[cache_key] = listed
+    return listed
 
 
 def _file_mtime(path):

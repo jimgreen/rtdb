@@ -1445,10 +1445,10 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
       </section>
 
       <!-- =====================================================================
-           第 10 章：REST API 与 Python SDK 常用示例
+           第 10 章：REST API、Python SDK 与 MCP 服务
            ===================================================================== -->
       <section id="sec-api" class="chapter">
-        <h2><span class="sec-no">10</span> REST API 与 Python SDK 常用示例</h2>
+        <h2><span class="sec-no">10</span> REST API、Python SDK 与 MCP 服务</h2>
 
         <h3>10.1 常用 HTTP 接口速查</h3>
         <div class="table-wrap">
@@ -1457,6 +1457,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
               <tr><th>方法</th><th>路径</th><th>用途</th></tr>
             </thead>
             <tbody>
+              <tr><td><code>POST / GET / DELETE</code></td><td><code>/mcp</code> · <code>/api/mcp</code></td><td>标准 MCP Streamable HTTP 接口（供 AI 客户端直接调用全部 25 项工具与资源）</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual</code></td><td>在线打开本软件说明书（HTML）</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual/download?format=html|pdf</code></td><td>以附件形式下载离线 HTML 或 A4 矢量 PDF 说明书</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/health</code></td><td>查看服务健康状态、SQLite 版本、WAL/FULL 持久化与目录配置</td></tr>
@@ -1491,6 +1492,36 @@ one = users.kv[1001]                           # 按主键 O(1) 直查
 with users.transaction() as batch:             # 多个更新打包进 1 个 WAL 帧同步提交
     batch.update_by_pk(1001, {"age": 32})
     batch.update_by_pk(1002, {"age": 28})</code></pre>
+
+        <h3>10.3 MCP 服务接入指南（供 AI 客户端直接调用）</h3>
+        <p>
+          RTDB 已内置标准 <strong>MCP (Model Context Protocol)</strong> 服务端（零外部框架依赖，兼容 <code>2025-03-26</code> / <code>2024-11-05</code> 规范），完整支持 <code>initialize</code>、<code>tools/list</code>、<code>tools/call</code>、<code>resources/list</code>、<code>resources/read</code>、<code>prompts/list</code> 与 <code>prompts/get</code>。所有工具统一带 <code>rtdb_</code> 模块前缀，与 Web 界面共用同一套工作区沙箱、乐观锁与审计日志。
+        </p>
+        <p><strong>推荐接入方式（Streamable HTTP，随 8878 Web 服务自动就绪）：</strong></p>
+        <pre><code>{
+  "mcpServers": {
+    "rtdb": {
+      "url": "http://127.0.0.1:8878/mcp"
+    }
+  }
+}</code></pre>
+        <p>如需仅开放只读巡检权限，可在启动 Web 服务时附加 <code>--mcp-readonly</code> 参数（也可使用 <code>/api/mcp</code> 别名路径，或使用本地 <code>stdio</code> 备用入口 <code>python -m web.mcp_server --workspace-dir D:\codex\workspace [--readonly]</code>）。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>能力分组</th><th>工具名（均带 <code>rtdb_</code> 前缀）</th><th>风险级别</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>工作区与库查询</td><td><code>rtdb_list_workspaces</code>、<code>rtdb_list_databases</code>、<code>rtdb_service_info</code></td><td>只读</td></tr>
+              <tr><td>建目录与建库</td><td><code>rtdb_create_directory</code>、<code>rtdb_create_database</code></td><td>写操作</td></tr>
+              <tr><td>表结构查看与校验</td><td><code>rtdb_list_tables</code>、<code>rtdb_get_schema</code>、<code>rtdb_preview_schema_change</code>、<code>rtdb_check_table</code></td><td>只读</td></tr>
+              <tr><td>建表 / 改结构 / 删空表</td><td><code>rtdb_create_table</code>（写）、<code>rtdb_update_schema</code>（<strong>高危</strong>）、<code>rtdb_delete_empty_table</code>（<strong>高危</strong>）</td><td>写 / <strong>高危</strong></td></tr>
+              <tr><td>数据查询、计划与导出</td><td><code>rtdb_query_rows</code>、<code>rtdb_explain_sql</code>、<code>rtdb_export_data</code></td><td>只读</td></tr>
+              <tr><td>数据增改导入与受控写入</td><td><code>rtdb_insert_rows</code>、<code>rtdb_edit_cells</code>、<code>rtdb_import_data</code>（写）；<code>rtdb_execute_sql</code>、<code>rtdb_delete_rows</code>、<code>rtdb_clear_table</code>（<strong>高危</strong>）</td><td>写 / <strong>高危</strong></td></tr>
+              <tr><td>采样点、运维与日志</td><td><code>rtdb_get_sample_trends</code>、<code>rtdb_query_logs</code>、<code>rtdb_ops_overview</code>（只读）；<code>rtdb_configure_sample_trends</code>（写）</td><td>只读 / 写</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <!-- =====================================================================

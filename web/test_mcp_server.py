@@ -1,0 +1,329 @@
+"""RTDB MCP 服务全量测试：覆盖 Streamable HTTP (/mcp, /api/mcp)、stdio、25 个工具与只读安全模式。"""
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+from web.mcp_server import create_standalone_mcp_server, serve_stdio
+from web.sqlite_server import create_sqlite_server
+
+
+def _post_mcp(url: str, payload: dict, *, session_id: str | None = None) -> tuple[int, dict, str | None]:
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        sid = resp.headers.get("Mcp-Session-Id")
+        raw = resp.read()
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+        return resp.status, body, sid
+
+
+def _tool_result_data(rpc_response: dict) -> tuple[bool, dict]:
+    result = rpc_response["result"]
+    is_err = bool(result.get("isError"))
+    text = result["content"][0]["text"]
+    return is_err, json.loads(text)
+
+
+class RTDBMCPServerTests(unittest.TestCase):
+    def test_streamable_http_full_lifecycle_on_both_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-http-") as tmp:
+            server = create_sqlite_server("127.0.0.1", 0, workspace_dir=Path(tmp))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                # 1) GET /mcp 与 /api/mcp 元信息均应返回 200 及高危工具清单
+                for ep in ("/mcp", "/api/mcp"):
+                    with urllib.request.urlopen(base + ep, timeout=10) as resp:
+                        self.assertEqual(resp.status, 200)
+                        info = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(info["protocol"], "mcp-streamable-http")
+                        self.assertEqual(info["tools_count"], 25)
+                        self.assertEqual(info["tool_prefix"], "rtdb_")
+                        self.assertIn("rtdb_clear_table", info["high_risk_tools"])
+                        self.assertIn("rtdb_delete_empty_table", info["high_risk_tools"])
+                        self.assertIn("rtdb_execute_sql", info["high_risk_tools"])
+
+                # 2) POST /mcp initialize + notifications/initialized + ping
+                status, init_resp, sid = _post_mcp(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(sid)
+                self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+
+                status_notif, _, _ = _post_mcp(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                    session_id=sid,
+                )
+                self.assertEqual(status_notif, 202)
+
+                status_ping, ping_resp, _ = _post_mcp(
+                    f"{base}/api/mcp",
+                    {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                    session_id=sid,
+                )
+                self.assertEqual(status_ping, 200)
+                self.assertEqual(ping_resp["result"], {})
+
+                # 3) tools/list 校验全部 25 个工具前缀、风险标注与高危标记
+                _, list_resp, _ = _post_mcp(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                    session_id=sid,
+                )
+                tools = list_resp["result"]["tools"]
+                self.assertEqual(len(tools), 25)
+                by_name = {t["name"]: t for t in tools}
+                for name, t in by_name.items():
+                    self.assertTrue(name.startswith("rtdb_"), name)
+                    self.assertIn("riskLevel", t["annotations"])
+                    self.assertTrue(t["description"].startswith("【"))
+                for high_name in ("rtdb_clear_table", "rtdb_delete_empty_table", "rtdb_delete_rows", "rtdb_execute_sql", "rtdb_update_schema"):
+                    self.assertEqual(by_name[high_name]["annotations"]["riskLevel"], "high_risk")
+                    self.assertTrue(by_name[high_name]["annotations"]["requiresConfirmation"])
+                    self.assertTrue(by_name[high_name]["description"].startswith("【高危写操作】"))
+
+                def call_tool(req_id: int, tool: str, args: dict, *, endpoint: str = "/mcp") -> tuple[bool, dict]:
+                    _, r, _ = _post_mcp(
+                        base + endpoint,
+                        {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": tool, "arguments": args}},
+                        session_id=sid,
+                    )
+                    return _tool_result_data(r)
+
+                # 4) 端到端业务闭环：建目录 -> 建库 -> 建表 -> 插入 -> 查询 -> SQL & EXPLAIN -> 乐观锁编辑 -> 结构预览与迁移 -> 导出 -> 校验 -> 采样点 -> 运维 & 日志 -> 清表删表
+                err, d = call_tool(10, "rtdb_create_directory", {"name": "plant_a"})
+                self.assertFalse(err, d)
+
+                err, d = call_tool(11, "rtdb_create_database", {"workspace": "plant_a", "name": "ems_demo", "chn_name": "示范库"})
+                self.assertFalse(err, d)
+
+                err, d = call_tool(12, "rtdb_list_workspaces", {"only_with_databases": True})
+                self.assertFalse(err, d)
+                self.assertTrue(any(item["path"] == "plant_a" for item in d["directories"]))
+
+                err, d = call_tool(13, "rtdb_create_table", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "definition": {
+                        "head": {"eng_name": "devices", "chn_name": "设备表"},
+                        "columns": [
+                            {"eng_name": "id", "chn_name": "编号", "primary_key": True, "data_type": "int", "disp_type": "整数", "disp_menu": ""},
+                            {"eng_name": "name", "chn_name": "名称", "primary_key": False, "data_type": "str", "disp_type": "文本", "disp_menu": ""},
+                            {"eng_name": "power_kw", "chn_name": "功率", "primary_key": False, "data_type": "double", "disp_type": "浮点数", "disp_menu": ""},
+                        ],
+                    },
+                })
+                self.assertFalse(err, d)
+
+                err, d = call_tool(14, "rtdb_insert_rows", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "rows": [
+                        {"id": 1, "name": "风机1", "power_kw": 1200.5},
+                        {"id": 2, "name": "风机2", "power_kw": 850.0},
+                    ],
+                })
+                self.assertFalse(err, d)
+
+                err, q = call_tool(15, "rtdb_query_rows", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "order": "id ASC",
+                }, endpoint="/api/mcp")
+                self.assertFalse(err, q)
+                self.assertEqual(q["total"], 2)
+                first_ref = q["records"][0]["ref"]
+
+                # 乐观锁编辑
+                err, e = call_tool(16, "rtdb_edit_cells", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "edits": [{"key": first_ref["key"], "version": first_ref["version"], "values": {"power_kw": 1500.0}}],
+                })
+                self.assertFalse(err, e)
+
+                # SQL 查询 + 执行计划 + 导出
+                err, sres = call_tool(17, "rtdb_execute_sql", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "sql": 'SELECT id, name, power_kw FROM "devices" WHERE power_kw >= 1000',
+                })
+                self.assertFalse(err, sres)
+                self.assertEqual(len(sres["rows"]), 1)
+                self.assertEqual(sres["rows"][0]["power_kw"], 1500.0)
+
+                err, plan = call_tool(18, "rtdb_explain_sql", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "sql": 'SELECT * FROM "devices" WHERE name = \'风机1\'',
+                })
+                self.assertFalse(err, plan)
+                self.assertIn("plan", plan)
+
+                err, exp = call_tool(19, "rtdb_export_data", {
+                    "workspace": "plant_a",
+                    "database": "ems_demo.db",
+                    "table": "devices",
+                    "format": "csv",
+                })
+                self.assertFalse(err, exp)
+                self.assertIn("power_kw", exp["text"])
+
+                # 结构预览与迁移新增一列
+                err, sc = call_tool(20, "rtdb_get_schema", {"workspace": "plant_a", "database": "ems_demo.db", "table": "devices"})
+                self.assertFalse(err, sc)
+                new_def = sc["definition"]
+                new_def["columns"].append({
+                    "eng_name": "status", "chn_name": "状态", "primary_key": False,
+                    "data_type": "str", "disp_type": "下拉框", "disp_menu": "运行|停运",
+                })
+                err, prev = call_tool(21, "rtdb_preview_schema_change", {
+                    "workspace": "plant_a", "database": "ems_demo.db", "table": "devices",
+                    "definition": new_def, "version": sc["schema_version"],
+                })
+                self.assertFalse(err, prev)
+                err, upd = call_tool(22, "rtdb_update_schema", {
+                    "workspace": "plant_a", "database": "ems_demo.db", "table": "devices",
+                    "definition": new_def, "version": sc["schema_version"],
+                })
+                self.assertFalse(err, upd)
+
+                # 完整性检查 + 运维概览 + 审计日志
+                err, chk = call_tool(23, "rtdb_check_table", {"workspace": "plant_a", "database": "ems_demo.db", "table": "devices"})
+                self.assertFalse(err, chk)
+                self.assertTrue(chk["ok"])
+
+                err, ops = call_tool(24, "rtdb_ops_overview", {"workspace": "plant_a"})
+                self.assertFalse(err, ops)
+                self.assertGreaterEqual(len(ops["databases"]), 1)
+
+                err, logs = call_tool(25, "rtdb_query_logs", {"workspace": "plant_a", "database": "ems_demo.db", "page_size": 20})
+                self.assertFalse(err, logs)
+                self.assertGreater(logs["total"], 0)
+
+                # Resources & Prompts
+                _, res_list, _ = _post_mcp(f"{base}/mcp", {"jsonrpc": "2.0", "id": 30, "method": "resources/list"}, session_id=sid)
+                self.assertEqual(len(res_list["result"]["resources"]), 2)
+                _, res_read, _ = _post_mcp(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 31, "method": "resources/read", "params": {"uri": "rtdb://manual"}},
+                    session_id=sid,
+                )
+                self.assertIn("RTDB AI 调用速查", res_read["result"]["contents"][0]["text"])
+
+                _, p_get, _ = _post_mcp(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 32, "method": "prompts/get", "params": {"name": "rtdb_inspect_database", "arguments": {"workspace": "plant_a", "database": "ems_demo.db"}}},
+                    session_id=sid,
+                )
+                self.assertIn("ems_demo.db", p_get["result"]["messages"][0]["content"]["text"])
+
+                # 清表 + 删除空表
+                err, clr = call_tool(33, "rtdb_clear_table", {
+                    "workspace": "plant_a", "database": "ems_demo.db", "table": "devices",
+                    "confirm": "devices", "expected_count": 2,
+                })
+                self.assertFalse(err, clr)
+                err, sc2 = call_tool(34, "rtdb_get_schema", {"workspace": "plant_a", "database": "ems_demo.db", "table": "devices"})
+                err, drp = call_tool(35, "rtdb_delete_empty_table", {
+                    "workspace": "plant_a", "database": "ems_demo.db", "table": "devices",
+                    "confirm": "devices", "version": sc2["schema_version"],
+                })
+                self.assertFalse(err, drp)
+
+                # DELETE /mcp 关闭会话
+                del_req = urllib.request.Request(f"{base}/mcp", headers={"Mcp-Session-Id": sid}, method="DELETE")
+                with urllib.request.urlopen(del_req, timeout=10) as resp:
+                    self.assertEqual(resp.status, 204)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_readonly_mode_blocks_writes_but_allows_select_sql(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-ro-") as tmp:
+            # 先用可写实例初始化一个库与表
+            w_mcp, w_close = create_standalone_mcp_server(workspace_dir=Path(tmp), readonly=False)
+            try:
+                r1 = w_mcp.toolset.call_tool("rtdb_create_database", {"name": "prod"})
+                self.assertFalse(r1["isError"])
+                r2 = w_mcp.toolset.call_tool("rtdb_create_table", {
+                    "database": "prod.db",
+                    "definition": {
+                        "head": {"eng_name": "cfg", "chn_name": "配置"},
+                        "columns": [{"eng_name": "k", "chn_name": "键", "primary_key": True, "data_type": "str", "disp_type": "文本", "disp_menu": ""}],
+                    },
+                })
+                self.assertFalse(r2["isError"])
+                r3 = w_mcp.toolset.call_tool("rtdb_insert_rows", {"database": "prod.db", "table": "cfg", "rows": [{"k": "ok"}]})
+                self.assertFalse(r3["isError"])
+            finally:
+                w_close()
+
+            # 切换为只读模式：禁止写操作，但放行纯 SELECT
+            ro_mcp, ro_close = create_standalone_mcp_server(workspace_dir=Path(tmp), readonly=True)
+            try:
+                blocked = ro_mcp.toolset.call_tool_safe_sql_check("rtdb_insert_rows", {"database": "prod.db", "table": "cfg", "rows": [{"k": "bad"}]})
+                self.assertTrue(blocked["isError"])
+                self.assertIn("只读模式", blocked["content"][0]["text"])
+
+                blocked_dml = ro_mcp.toolset.call_tool_safe_sql_check("rtdb_execute_sql", {
+                    "database": "prod.db", "table": "cfg", "sql": 'DELETE FROM "cfg"', "confirm": "cfg",
+                })
+                self.assertTrue(blocked_dml["isError"])
+
+                allowed_sel = ro_mcp.toolset.call_tool_safe_sql_check("rtdb_execute_sql", {
+                    "database": "prod.db", "table": "cfg", "sql": 'SELECT * FROM "cfg"',
+                })
+                self.assertFalse(allowed_sel["isError"])
+                self.assertEqual(json.loads(allowed_sel["content"][0]["text"])["rows"][0]["k"], "ok")
+            finally:
+                ro_close()
+
+    def test_stdio_ndjson_and_content_length_framing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-stdio-") as tmp:
+            mcp, close_all = create_standalone_mcp_server(workspace_dir=Path(tmp), readonly=True)
+            try:
+                msg1 = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}).encode("utf-8")
+                msg2 = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8")
+                raw_in = msg1 + b"\n" + f"Content-Length: {len(msg2)}\r\n\r\n".encode("ascii") + msg2
+                stdin = io.BytesIO(raw_in)
+                stdout = io.BytesIO()
+                serve_stdio(mcp, stdin=stdin, stdout=stdout)
+                out_bytes = stdout.getvalue()
+                # 第一条 NDJSON 响应 + 第二条 Content-Length 帧响应
+                first_line, rest = out_bytes.split(b"\n", 1)
+                self.assertEqual(json.loads(first_line.decode("utf-8"))["id"], 1)
+                self.assertTrue(rest.startswith(b"Content-Length:"))
+                _, body = rest.split(b"\r\n\r\n", 1)
+                parsed2 = json.loads(body.decode("utf-8"))
+                self.assertEqual(parsed2["id"], 2)
+                self.assertEqual(len(parsed2["result"]["tools"]), 25)
+            finally:
+                close_all()
+
+
+if __name__ == "__main__":
+    unittest.main()

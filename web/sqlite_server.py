@@ -26,6 +26,7 @@ from .errors import APIError
 from .audit import status_for_exception
 from .efile_workspace import EFileSessionStore
 from .manual_docs import serve_manual_response
+from .mcp_server import RTDBMCPServer, handle_mcp_http_delete, handle_mcp_http_get, handle_mcp_http_post
 from .sqlite_service import SQLiteManager, browser_value
 from .management import SQLiteManagement
 from .sample_points import SampleTrendRegistry, read_sample_points
@@ -405,12 +406,14 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match, Mcp-Session-Id')
         self.end_headers()
 
     def do_GET(self):
         try:
             path, parts, query = self._route()
+            if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
+                handle_mcp_http_get(self, self.server.mcp_server); return
             if self._manage('GET', parts, query=query):
                 return
             if path == '/favicon.ico':
@@ -468,7 +471,10 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            _, parts, query = self._route(); payload = self._body()
+            path, parts, query = self._route()
+            if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
+                handle_mcp_http_post(self, self.server.mcp_server); return
+            payload = self._body()
             if self._manage('POST', parts, query=query, payload=payload):
                 return
             if parts == ['api', 'sqlite', 'sql']:
@@ -513,7 +519,10 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         try:
-            _, parts, query = self._route(); payload = self._body(optional=True)
+            path, parts, query = self._route()
+            if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
+                handle_mcp_http_delete(self, self.server.mcp_server); return
+            payload = self._body(optional=True)
             if self._manage('DELETE', parts, query=query, payload=payload):
                 return
             if len(parts) == 5 and parts[:3] == ['api', 'sqlite', 'tables'] and parts[4] == 'rows':
@@ -837,7 +846,7 @@ class SQLiteHTTPServer(ThreadingHTTPServer):
             self.sqlite_manager.close()
 
 
-def create_sqlite_server(host='127.0.0.1', port=8878, *, root=None, data_dir=None, schema_dir=None, workspace_dir=None):
+def create_sqlite_server(host='127.0.0.1', port=8878, *, root=None, data_dir=None, schema_dir=None, workspace_dir=None, mcp_readonly=False):
     from .workspace import WorkspaceCatalog
 
     base = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
@@ -862,6 +871,7 @@ def create_sqlite_server(host='127.0.0.1', port=8878, *, root=None, data_dir=Non
         server.audit_delivery = manager.audit_delivery = AuditDelivery(manager)
         server.sample_trends = SampleTrendRegistry(manager.data_dir)
         server.efile_sessions = EFileSessionStore(manager.data_dir / '.web-efiles')
+        server.mcp_server = RTDBMCPServer(catalog, readonly=bool(mcp_readonly))
     except BaseException:
         server.server_close()
         raise
@@ -874,9 +884,11 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1]); parser.add_argument('--data-dir', type=Path); parser.add_argument('--schema-dir', type=Path)
     parser.add_argument('--workspace-dir', type=Path, default=Path('../workspace'),
                         help='Web file root (relative to --root); data and schema directories must stay inside it')
+    parser.add_argument('--mcp-readonly', action='store_true',
+                        help='将内置 Streamable HTTP MCP 端点 (/mcp, /api/mcp) 限制为只读模式')
     args = parser.parse_args(argv)
-    server = create_sqlite_server(args.host, args.port, root=args.root, data_dir=args.data_dir, schema_dir=args.schema_dir, workspace_dir=args.workspace_dir)
-    print(f'RTDB SQLite web service listening on http://{args.host}:{args.port}')
+    server = create_sqlite_server(args.host, args.port, root=args.root, data_dir=args.data_dir, schema_dir=args.schema_dir, workspace_dir=args.workspace_dir, mcp_readonly=args.mcp_readonly)
+    print(f'RTDB SQLite web service listening on http://{args.host}:{args.port} (MCP Streamable HTTP: /mcp, /api/mcp)')
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close()
