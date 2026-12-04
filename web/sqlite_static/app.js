@@ -7301,6 +7301,67 @@ if (window.rtdbOpsCenter) {
     getPerfSamples: () => uiPerformance.samples || []
   });
 }
+if (window.rtdbAiAssistant) {
+  window.rtdbAiAssistant.init({
+    getContext: () => ({
+      workspace: workspacePath || "",
+      database: state.database || "",
+      table: state.table || "",
+      sql: (el("sql-editor")?.value || "").trim(),
+      selected_count: state.selectedKeys?.size || 0,
+      lang: i18n.getLang ? i18n.getLang() : "zh-CN",
+    }),
+    getTables: () => state.tables.filter((item) => !item.orphan && item.selectable !== false).map((item) => item.name),
+    fillSql: (sqlText, { runNow = false } = {}) => {
+      const sql = String(sqlText || "").trim();
+      if (!sql) return;
+      tab("data");
+      const editor = el("sql-editor");
+      const multi = el("sql-multiline");
+      const singleLine = sql.replace(/\s*\n\s*/g, " ");
+      if (editor) editor.value = singleLine;
+      if (multi) multi.value = sql;
+      if (sql.includes("\n") && typeof sqlDrawer?.open === "function") {
+        sqlDrawer.open();
+      }
+      if (runNow) {
+        run(() => executeSql());
+      } else {
+        notice("已填入 SQL 编辑器", "ok");
+        if (editor) editor.focus();
+      }
+    },
+    selectTable: (tableName) => run(async () => {
+      if (!tableName) return;
+      await selectTable(tableName);
+      tab("data");
+    }),
+    refreshUi: (scope, target) => run(async () => {
+      if (scope === "databases" || scope === "workspaces") {
+        await refreshTables();
+        if (window.rtdbOpsCenter) window.rtdbOpsCenter.refresh();
+        return;
+      }
+      if (scope === "tables" || scope === "schema") {
+        await refreshTables();
+        const targetTable = target?.table || state.table;
+        if (targetTable && state.tables.some((item) => item.name === targetTable)) {
+          await selectTable(targetTable, { forceSchema: true });
+        }
+        return;
+      }
+      if (scope === "sample_trends") {
+        if (window.rtdbSampleTrends?.refresh) await window.rtdbSampleTrends.refresh();
+        return;
+      }
+      if (state.table && (!target?.table || target.table === state.table)) {
+        await queryRows();
+      }
+      await refreshTables();
+    }),
+    notice,
+  });
+}
 run(async () => {
   let info;
   try {

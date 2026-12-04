@@ -1144,6 +1144,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>本地文件会话</td><td>将本地 E / Excel / CSV 文件的修改直接按原格式写回磁盘</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>结果展示</td><td>撤销上一步 / 重做编辑（最多保留 50 步）</td></tr>
               <tr><td><kbd>F5</kbd></td><td>页面任意处</td><td>手动刷新当前表与库数据</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>页面任意处</td><td>打开或收起内置「AI 助手」浮动窗口（DeepSeek + Agent Harness）</td></tr>
               <tr><td><kbd>?</kbd></td><td>非输入状态</td><td>弹出快捷键速查表</td></tr>
               <tr><td><kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>SQL 输入框 / 多行抽屉</td><td>立即执行当前 SQL</td></tr>
               <tr><td><kbd>方向键</kbd> / <kbd>Shift</kbd>+<kbd>方向键</kbd></td><td>数据表格</td><td>移动单元格光标 / 拉大片选区</td></tr>
@@ -1522,6 +1523,17 @@ with users.transaction() as batch:             # 多个更新打包进 1 个 WAL
             </tbody>
           </table>
         </div>
+
+        <h3>10.4 内置 AI 助手弹窗（DeepSeek + Agent Harness）</h3>
+        <p>
+          Web 管理终端顶栏内置<strong>「AI 助手」</strong>入口（快捷键 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>），点击后弹出可自由拖拽、右下角缩放与一键最大化的非阻塞浮动窗口，不遮挡背后数据表，并完整适配 14 套深浅主题与中/英/俄三语。
+        </p>
+        <ul>
+          <li><strong>零依赖接入 DeepSeek：</strong>支持 <code>deepseek-chat</code>（V3 工具调用主力）与 <code>deepseek-reasoner</code>（R1，流式折叠展示推理过程），并支持自定义 OpenAI 兼容 Base URL。可通过环境变量 <code>DEEPSEEK_API_KEY</code> 注入，或在弹窗右上角齿轮「配置」中保存并一键「测试连通」（服务端落盘保护，前端仅展示掩码）。</li>
+          <li><strong>Agent Harness 上下文与工具编排：</strong>每次提问自动携带当前工作区、数据库、当前表字段速览与 SQL 输入框内容，直接调度上述全部 25 个 <code>rtdb_*</code> MCP 工具，内置步数上限（4–20 步）、大结果截断与连续报错熔断保护。</li>
+          <li><strong>三级权限与人工审批护栏（HITL）：</strong>支持在弹窗顶部下拉切换 <code>只读巡检</code>（仅放行查询与纯 <code>SELECT/WITH</code>）、<code>读写受控</code>（默认，只读自动执行，任何写/高危操作暂停弹出审批卡）和 <code>自动普通写</code>（普通写自动放行，5 个高危写工具依然强制弹出审批卡人工确认，默认聚焦「拒绝」）。</li>
+          <li><strong>与主界面双向联动：</strong>内置「当前表体检 / 异常值筛查 / SQL 诊断 / 全库巡检 / 变更复盘」快捷芯片；AI 输出的 <code>SQL</code> 代码块自带「填入 SQL 栏 / 立即执行 / 复制」按钮；经审批完成写入、建表或结构迁移后，主界面自动刷新表列表与结果表格。</li>
+        </ul>
       </section>
 
       <!-- =====================================================================

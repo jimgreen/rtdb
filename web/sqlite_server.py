@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from .ai_assistant import AIAssistantService, handle_ai_http_request
 from .errors import APIError
 from .audit import status_for_exception
 from .efile_workspace import EFileSessionStore
@@ -414,6 +415,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             path, parts, query = self._route()
             if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
                 handle_mcp_http_get(self, self.server.mcp_server); return
+            if handle_ai_http_request(self, 'GET', parts):
+                return
             if self._manage('GET', parts, query=query):
                 return
             if path == '/favicon.ico':
@@ -474,6 +477,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             path, parts, query = self._route()
             if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
                 handle_mcp_http_post(self, self.server.mcp_server); return
+            if handle_ai_http_request(self, 'POST', parts):
+                return
             payload = self._body()
             if self._manage('POST', parts, query=query, payload=payload):
                 return
@@ -504,6 +509,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             if len(parts)==5 and parts[:3]==['api','manage','database-uploads'] and parts[4]=='chunk':
                 self._upload_chunk(parts[3],query)
                 return
+            if handle_ai_http_request(self, 'PUT', parts):
+                return
             payload = self._body()
             if self._manage('PUT', parts, query=query, payload=payload):
                 return
@@ -522,6 +529,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             path, parts, query = self._route()
             if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
                 handle_mcp_http_delete(self, self.server.mcp_server); return
+            if handle_ai_http_request(self, 'DELETE', parts):
+                return
             payload = self._body(optional=True)
             if self._manage('DELETE', parts, query=query, payload=payload):
                 return
@@ -832,6 +841,8 @@ class SQLiteHTTPServer(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        if hasattr(self, 'ai_service'):
+            self.ai_service.close()
         if hasattr(self, 'efile_sessions'):
             self.efile_sessions.close_all()
         if hasattr(self, 'sample_trends'):
@@ -872,6 +883,11 @@ def create_sqlite_server(host='127.0.0.1', port=8878, *, root=None, data_dir=Non
         server.sample_trends = SampleTrendRegistry(manager.data_dir)
         server.efile_sessions = EFileSessionStore(manager.data_dir / '.web-efiles')
         server.mcp_server = RTDBMCPServer(catalog, readonly=bool(mcp_readonly))
+        server.ai_service = AIAssistantService(
+            catalog,
+            manager.data_dir / '.web-ai' / 'config.json',
+            mcp_readonly=bool(mcp_readonly),
+        )
     except BaseException:
         server.server_close()
         raise
