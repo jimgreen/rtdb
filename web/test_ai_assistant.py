@@ -13,10 +13,18 @@ from web.ai_assistant import AIAssistantService, is_readonly_sql_statement, mask
 from web.sqlite_server import create_sqlite_server
 
 
-def _http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
+def _http_json(
+    url: str,
+    method: str = "GET",
+    payload: dict | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict]:
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    req_headers = dict(headers or {})
+    if data is not None:
+        req_headers.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -29,14 +37,16 @@ def _read_sse_events(
     payload: dict,
     *,
     on_event=None,
+    headers: dict[str, str] | None = None,
 ) -> list[tuple[str, dict]]:
-    """消费 SSE 响应流，支持在收到 approval_required 时实时回调审批接口。"""
+    """消费 SSE 响应流，支持在收到 approval_required / tool_start 时实时回调接口。"""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "Accept": "text/event-stream", **(headers or {})}
     req = urllib.request.Request(
         url,
         data=data,
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers=req_headers,
     )
     events: list[tuple[str, dict]] = []
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -345,6 +355,146 @@ class AIAssistantHarnessTests(unittest.TestCase):
                 if path == "/":
                     self.assertIn("open-ai-assistant", body)
                     self.assertIn("/static/ai_assistant.js", body)
+
+    def test_live_steer_injects_into_running_harness(self):
+        """验证任务执行中调用 POST /api/ai/runs/{run_id}/steer 可实时注入补充指令并被下一轮落实。"""
+        _http_json(f"{self.base_url}/api/ai/config", "PUT", {"api_key": "sk-mock-steer"})
+        steer_ready = threading.Event()
+        round_state = {"n": 0, "saw_steer": False}
+
+        def fake_stream(**kwargs):
+            round_state["n"] += 1
+            msgs = kwargs["messages"]
+            if round_state["n"] == 1:
+                return _make_chunks(tool_calls=[{"id": "s1", "name": "rtdb_query_rows", "arguments": {"limit": 5}}])
+            # 等待主测试线程通过 HTTP 注入 steer（最多 2 秒），或在第二轮检查是否已包含插入指令
+            if any("按电压降序" in str(m.get("content", "")) for m in msgs):
+                round_state["saw_steer"] = True
+                return _make_chunks(content="已按插入要求按电压降序排列并输出结论。")
+            steer_ready.wait(timeout=2.0)
+            return _make_chunks(content="初步结论完成。")
+
+        self._install_mock_requester(fake_stream)
+        captured_run_id = {"id": ""}
+        steer_sent = {"done": False}
+        cid_headers = {"X-AI-Client-Id": "ai-steer-user"}
+
+        def on_ev(ev, data):
+            if ev == "meta":
+                captured_run_id["id"] = data["run_id"]
+            if ev == "tool_start" and captured_run_id["id"] and not steer_sent["done"]:
+                steer_sent["done"] = True
+                # 同步发出 steer（此时正在工具执行阶段，必被本轮之后立刻消费）
+                st_code, st_res = _http_json(
+                    f"{self.base_url}/api/ai/runs/{captured_run_id['id']}/steer",
+                    "POST",
+                    {"text": "补充：结果请按电压降序展示"},
+                    headers=cid_headers,
+                )
+                self.assertEqual(st_code, 200)
+                self.assertTrue(st_res["injected"])
+                # 校验其他客户端越权插入会被 403 拦截
+                bad_code, _ = _http_json(
+                    f"{self.base_url}/api/ai/runs/{captured_run_id['id']}/steer",
+                    "POST",
+                    {"text": "越权注入"},
+                    headers={"X-AI-Client-Id": "ai-other-user"},
+                )
+                self.assertEqual(bad_code, 403)
+                steer_ready.set()
+
+        events = _read_sse_events(
+            f"{self.base_url}/api/ai/chat",
+            {
+                "message": "查询设备表",
+                "permission_mode": "readonly",
+                "context": {"workspace": "", "database": "demo.db", "table": "devices"},
+            },
+            on_event=on_ev,
+            headers=cid_headers,
+        )
+        ev_names = [e[0] for e in events]
+        self.assertIn("steer_injected", ev_names)
+        self.assertTrue(round_state["saw_steer"])
+        done_ev = [d for ev, d in events if ev == "done"][-1]
+        self.assertEqual(done_ev["steers"], ["补充：结果请按电压降序展示"])
+
+    def test_55_concurrent_users_isolated_without_conflict(self):
+        """压力验证：55 名独立用户并发使用 AI 助手（含真实工具查库），互不阻塞、零串台、会话严格隔离。"""
+        _http_json(f"{self.base_url}/api/ai/config", "PUT", {"api_key": "sk-mock-55"})
+        user_count = 55
+        barrier = threading.Barrier(user_count)
+        errors: list[str] = []
+        results: dict[int, str] = {}
+        res_lock = threading.Lock()
+
+        def concurrent_stream(**kwargs):
+            msgs = kwargs["messages"]
+            # 从最后一条或首条用户消息提取用户编号
+            uid_txt = ""
+            for m in msgs:
+                if m.get("role") == "user":
+                    uid_txt = str(m.get("content", ""))
+                    break
+            has_tool_reply = any(m.get("role") == "tool" for m in msgs)
+            if not has_tool_reply:
+                return _make_chunks(tool_calls=[{
+                    "id": f"tc_{threading.get_ident()}",
+                    "name": "rtdb_query_rows",
+                    "arguments": {"limit": 2},
+                }])
+            return _make_chunks(content=f"DONE_FOR::{uid_txt}")
+
+        self._install_mock_requester(concurrent_stream)
+
+        def worker(idx: int):
+            cid = f"user-{idx:02d}"
+            prompt = f"REQ_USER_{idx:02d}"
+            try:
+                barrier.wait(timeout=15)
+                events = _read_sse_events(
+                    f"{self.base_url}/api/ai/chat",
+                    {
+                        "message": prompt,
+                        "model": "deepseek-chat" if idx % 2 == 0 else "deepseek-reasoner",
+                        "permission_mode": "readonly",
+                        "context": {"workspace": "", "database": "demo.db", "table": "devices"},
+                    },
+                    headers={"X-AI-Client-Id": cid},
+                )
+                answer = "".join(d.get("delta", "") for ev, d in events if ev == "delta")
+                tool_ok = any(ev == "tool_result" and not d.get("is_error") for ev, d in events)
+                if not tool_ok or answer != f"DONE_FOR::{prompt}":
+                    with res_lock:
+                        errors.append(f"{cid}: tool_ok={tool_ok}, answer={answer!r}")
+                else:
+                    with res_lock:
+                        results[idx] = answer
+            except Exception as exc:
+                with res_lock:
+                    errors.append(f"{cid}: {exc!r}")
+
+        threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(user_count)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=30)
+
+        self.assertEqual(errors, [], f"55人并发存在错误: {errors[:5]}")
+        self.assertEqual(len(results), user_count)
+
+        # 验证会话按 client_id 严格隔离（每个用户仅看到自己的会话，且不能删除他人会话）
+        s0_code, s0_data = _http_json(f"{self.base_url}/api/ai/sessions", headers={"X-AI-Client-Id": "user-00"})
+        self.assertEqual(s0_code, 200)
+        self.assertEqual(len(s0_data["sessions"]), 1)
+        sid0 = s0_data["sessions"][0]["session_id"]
+
+        forbid_code, _ = _http_json(
+            f"{self.base_url}/api/ai/sessions/{sid0}",
+            "DELETE",
+            headers={"X-AI-Client-Id": "user-01"},
+        )
+        self.assertEqual(forbid_code, 403)
 
 
 if __name__ == "__main__":

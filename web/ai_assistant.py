@@ -41,8 +41,17 @@ MAX_ALLOWED_STEPS = 20
 DEFAULT_TIMEOUT_S = 90
 TOOL_OUTPUT_MAX_CHARS = 12_000
 APPROVAL_TIMEOUT_S = 180.0
-MAX_SESSIONS = 32
+MAX_SESSIONS = 512
 MAX_SESSION_MESSAGES = 40
+# 支持至少 50+ 人同时独立并发 AI 交互（默认 64 路全局并行，单客户端最多 2 路并行）
+MAX_CONCURRENT_RUNS = 64
+MAX_RUNS_PER_CLIENT = 2
+
+
+def normalize_client_id(raw: Any) -> str:
+    """规范化前端独立客户端标识（用于多人并发会话、运行态与审批隔离）。"""
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "", str(raw or "").strip())
+    return cleaned[:48] or "default"
 
 # 用于判断 rtdb_execute_sql 是否为纯只读查询语句
 _READONLY_SQL_HEAD_RE = re.compile(r"^\s*(?:SELECT|WITH|EXPLAIN)\b", re.IGNORECASE)
@@ -422,6 +431,7 @@ class PendingApproval:
     approval_id: str
     run_id: str
     session_id: str
+    client_id: str
     tool: str
     risk_level: str
     summary: str
@@ -437,6 +447,7 @@ class PendingApproval:
             "approval_id": self.approval_id,
             "run_id": self.run_id,
             "session_id": self.session_id,
+            "client_id": self.client_id,
             "tool": self.tool,
             "risk_level": self.risk_level,
             "summary": self.summary,
@@ -448,16 +459,31 @@ class PendingApproval:
 
 @dataclass
 class AgentRun:
-    """一次流式 Agent Harness 执行实例，维护事件队列与取消令牌。"""
+    """一次流式 Agent Harness 执行实例，维护事件队列、取消令牌与实时插入指令队列。"""
 
     run_id: str
     session_id: str
+    client_id: str = "default"
     events: queue.Queue[dict[str, Any] | None] = field(default_factory=queue.Queue)
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    steer_queue: queue.Queue[str] = field(default_factory=queue.Queue)
+    applied_steers: list[str] = field(default_factory=list)
     finished: bool = False
 
     def emit(self, event_type: str, data: dict[str, Any]) -> None:
         self.events.put({"event": event_type, "data": browser_value(data)})
+
+    def drain_steers(self) -> list[str]:
+        items: list[str] = []
+        while True:
+            try:
+                val = self.steer_queue.get_nowait()
+            except queue.Empty:
+                break
+            cleaned = str(val or "").strip()
+            if cleaned:
+                items.append(cleaned)
+        return items
 
     def close(self) -> None:
         if not self.finished:
@@ -684,6 +710,31 @@ class AgentHarness:
         consecutive_error_count = 0
         final_answer_text = ""
 
+        def _consume_steers(cur_step: int) -> list[str]:
+            """消费用户运行中插入的补充/修正指令并注入上下文。"""
+            injected = run.drain_steers()
+            if not injected:
+                return []
+            run.applied_steers.extend(injected)
+            joined = "\n".join(f"- {item}" for item in injected)
+            working_messages.append({
+                "role": "user",
+                "content": f"【执行中补充/修正指令】请立即结合以下新增要求调整并继续完成当前任务：\n{joined}",
+            })
+            new_history_entries.append({"role": "user", "content": f"↳ {joined}"})
+            run.emit("steer_injected", {
+                "step": cur_step,
+                "steers": injected,
+                "total_steers": len(run.applied_steers),
+            })
+            run.emit("status", {
+                "stage": "steered",
+                "step": cur_step,
+                "max_steps": max_steps,
+                "message": f"已注入 {len(injected)} 条补充指令，继续执行…",
+            })
+            return injected
+
         run.emit("meta", {
             "run_id": run.run_id,
             "session_id": run.session_id,
@@ -694,7 +745,9 @@ class AgentHarness:
         })
 
         try:
-            for step in range(1, max_steps + 1):
+            step = 0
+            while step < max_steps:
+                step += 1
                 if run.cancel_event.is_set():
                     run.emit("status", {"stage": "cancelled", "step": step, "message": "已中止当前生成"})
                     break
@@ -772,8 +825,13 @@ class AgentHarness:
                     assistant_msg["tool_calls"] = ordered_tool_calls
                 working_messages.append(assistant_msg)
 
-                # 若模型未发起工具调用，说明已产出最终回答
+                # 若模型未发起工具调用：先检查是否有刚刚插入的补充指令，有则继续下一轮落实
                 if not ordered_tool_calls:
+                    pending_steers = _consume_steers(step)
+                    if pending_steers and step < MAX_ALLOWED_STEPS:
+                        if step >= max_steps:
+                            max_steps = min(MAX_ALLOWED_STEPS, step + 2)
+                        continue
                     final_answer_text = assistant_text
                     new_history_entries.append({"role": "assistant", "content": assistant_text})
                     break
@@ -841,6 +899,7 @@ class AgentHarness:
                                 approval_id=uuid.uuid4().hex[:16],
                                 run_id=run.run_id,
                                 session_id=run.session_id,
+                                client_id=run.client_id,
                                 tool=tool_name,
                                 risk_level=risk_level,
                                 summary=summary,
@@ -958,6 +1017,11 @@ class AgentHarness:
                     new_history_entries.append({"role": "assistant", "content": final_answer_text})
                     break
 
+                # 工具执行完毕后立即消费用户插入的补充/修正指令，供下一步推理感知
+                injected_after_tools = _consume_steers(step)
+                if injected_after_tools and step >= max_steps and step < MAX_ALLOWED_STEPS:
+                    max_steps = min(MAX_ALLOWED_STEPS, step + 2)
+
                 if step == max_steps:
                     notice = f"\n\n（Harness 步数预算已达上限 {max_steps} 步；如需继续深入排查，可直接输入「继续」。）"
                     run.emit("delta", {"step": step, "delta": notice})
@@ -979,6 +1043,7 @@ class AgentHarness:
                 "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                 "cancelled": run.cancel_event.is_set(),
                 "reply_chars": len(final_answer_text),
+                "steers": list(run.applied_steers),
             })
         except APIError as exc:
             run.emit("error", {"status": exc.status, "error": exc.message})
@@ -1007,12 +1072,17 @@ class AIAssistantService:
         self._sessions: dict[str, dict[str, Any]] = {}
         self._runs: dict[str, AgentRun] = {}
         self._approvals: dict[str, PendingApproval] = {}
+        self._max_concurrent_runs = MAX_CONCURRENT_RUNS
+        self._max_runs_per_client = MAX_RUNS_PER_CLIENT
 
     def get_config(self) -> dict[str, Any]:
         view = self.config_store.public_view()
         view["server_mcp_readonly"] = self.mcp_readonly
         view["tools_count"] = len(self.harness.toolset.list_tools())
         view["high_risk_tools"] = self.harness.toolset.high_risk_tools()
+        with self._lock:
+            view["active_runs"] = len(self._runs)
+        view["max_concurrent_runs"] = self._max_concurrent_runs
         return view
 
     def update_config(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1037,21 +1107,25 @@ class AIAssistantService:
             timeout_s=int(eff["timeout_s"]),
         )
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def list_sessions(self, client_id: str | None = None) -> list[dict[str, Any]]:
+        cid = normalize_client_id(client_id) if client_id else None
         with self._lock:
             items = [
                 {
                     "session_id": sid,
+                    "client_id": s.get("client_id", "default"),
                     "title": s["title"],
                     "message_count": len(s["messages"]),
                     "updated_at": s["updated_at"],
                 }
                 for sid, s in self._sessions.items()
+                if cid is None or s.get("client_id") == cid
             ]
         items.sort(key=lambda item: item["updated_at"], reverse=True)
         return items
 
-    def create_session(self, title: str = "") -> dict[str, Any]:
+    def create_session(self, title: str = "", *, client_id: str = "default") -> dict[str, Any]:
+        cid = normalize_client_id(client_id)
         sid = uuid.uuid4().hex[:16]
         now = time.time()
         with self._lock:
@@ -1059,32 +1133,53 @@ class AIAssistantService:
                 oldest = min(self._sessions.items(), key=lambda kv: kv[1]["updated_at"])[0]
                 self._sessions.pop(oldest, None)
             self._sessions[sid] = {
+                "client_id": cid,
                 "title": title.strip()[:60] or "新会话",
                 "messages": [],
                 "created_at": now,
                 "updated_at": now,
             }
-        return {"session_id": sid, "title": self._sessions[sid]["title"], "message_count": 0, "updated_at": now}
+        return {"session_id": sid, "client_id": cid, "title": self._sessions[sid]["title"], "message_count": 0, "updated_at": now}
 
-    def delete_session(self, session_id: str) -> dict[str, Any]:
+    def delete_session(self, session_id: str, *, client_id: str | None = None) -> dict[str, Any]:
+        cid = normalize_client_id(client_id) if client_id else None
         with self._lock:
-            existed = self._sessions.pop(session_id, None) is not None
-        return {"ok": True, "deleted": existed, "session_id": session_id}
+            existing = self._sessions.get(session_id)
+            if existing is None:
+                return {"ok": True, "deleted": False, "session_id": session_id}
+            if cid is not None and existing.get("client_id") not in (cid, None, "default"):
+                raise APIError(403, "无权删除其他客户端的会话")
+            self._sessions.pop(session_id, None)
+        return {"ok": True, "deleted": True, "session_id": session_id}
 
-    def _get_or_create_session(self, session_id: str | None, user_text: str) -> tuple[str, list[dict[str, Any]]]:
+    def _get_or_create_session(
+        self,
+        session_id: str | None,
+        user_text: str,
+        *,
+        client_id: str = "default",
+    ) -> tuple[str, list[dict[str, Any]]]:
+        cid = normalize_client_id(client_id)
         now = time.time()
         with self._lock:
             if session_id and session_id in self._sessions:
                 sess = self._sessions[session_id]
-                sess["updated_at"] = now
-                if sess["title"] == "新会话" and user_text.strip():
-                    sess["title"] = user_text.strip().splitlines()[0][:48]
-                return session_id, list(sess["messages"])
-            sid = session_id if (session_id and re.fullmatch(r"[A-Za-z0-9_-]{4,40}", session_id)) else uuid.uuid4().hex[:16]
+                # 严防多端串台：若传入的 session_id 归属其他客户端，自动为其开辟独立新会话
+                if sess.get("client_id") == cid:
+                    sess["updated_at"] = now
+                    if sess["title"] == "新会话" and user_text.strip():
+                        sess["title"] = user_text.strip().splitlines()[0][:48]
+                    return session_id, list(sess["messages"])
+            sid = (
+                session_id
+                if (session_id and session_id not in self._sessions and re.fullmatch(r"[A-Za-z0-9_-]{4,40}", session_id))
+                else uuid.uuid4().hex[:16]
+            )
             if len(self._sessions) >= MAX_SESSIONS:
                 oldest = min(self._sessions.items(), key=lambda kv: kv[1]["updated_at"])[0]
                 self._sessions.pop(oldest, None)
             self._sessions[sid] = {
+                "client_id": cid,
                 "title": user_text.strip().splitlines()[0][:48] or "新会话",
                 "messages": [],
                 "created_at": now,
@@ -1092,13 +1187,15 @@ class AIAssistantService:
             }
             return sid, []
 
-    def start_chat_run(self, payload: dict[str, Any]) -> AgentRun:
-        """校验入参、创建后台 Harness 执行线程并返回 AgentRun 供 SSE 路由消费。"""
+    def start_chat_run(self, payload: dict[str, Any], *, client_id: str | None = None) -> AgentRun:
+        """校验入参、检查多人并发隔离额度、创建后台 Harness 执行线程并返回 AgentRun。"""
         message = str(payload.get("message") or "").strip()
         if not message:
             raise APIError(400, "消息内容不能为空")
         if len(message) > 20_000:
             raise APIError(400, "单次消息长度不能超过 20000 字符")
+
+        cid = normalize_client_id(client_id or payload.get("client_id"))
 
         eff = self.config_store.effective()
         if payload.get("model"):
@@ -1113,16 +1210,27 @@ class AIAssistantService:
                 eff["max_steps"] = max(1, min(MAX_ALLOWED_STEPS, int(payload["max_steps"])))
             except (TypeError, ValueError) as exc:
                 raise APIError(400, "max_steps 必须是整数") from exc
+        if payload.get("temperature") is not None:
+            try:
+                eff["temperature"] = max(0.0, min(1.5, float(payload["temperature"])))
+            except (TypeError, ValueError) as exc:
+                raise APIError(400, "temperature 必须是数字") from exc
 
         ui_context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
         session_id, history = self._get_or_create_session(
             str(payload.get("session_id") or "").strip() or None,
             message,
+            client_id=cid,
         )
 
         run_id = uuid.uuid4().hex[:16]
-        run = AgentRun(run_id=run_id, session_id=session_id)
+        run = AgentRun(run_id=run_id, session_id=session_id, client_id=cid)
         with self._lock:
+            if len(self._runs) >= self._max_concurrent_runs:
+                raise APIError(429, f"当前并发 AI 任务已达上限（{self._max_concurrent_runs}），请稍候重试")
+            client_active = sum(1 for r in self._runs.values() if r.client_id == cid)
+            if cid != "default" and client_active >= self._max_runs_per_client:
+                raise APIError(429, "当前客户端已有正在执行的任务，请等待完成或加入排队序列")
             self._runs[run_id] = run
 
         def _register_approval(item: PendingApproval) -> None:
@@ -1162,23 +1270,53 @@ class AIAssistantService:
         thread.start()
         return run
 
-    def resolve_approval(self, approval_id: str, decision: str, reason: str = "") -> dict[str, Any]:
+    def resolve_approval(
+        self,
+        approval_id: str,
+        decision: str,
+        reason: str = "",
+        *,
+        client_id: str | None = None,
+    ) -> dict[str, Any]:
         if decision not in ("approve", "reject"):
             raise APIError(400, "decision 必须是 approve 或 reject")
+        cid = normalize_client_id(client_id) if client_id else None
         with self._lock:
             item = self._approvals.get(approval_id)
         if item is None:
             raise APIError(404, "审批请求不存在或已过期")
+        if cid is not None and item.client_id not in (cid, "default"):
+            raise APIError(403, "无权操作其他客户端的审批请求")
         item.decision = decision
         item.reason = str(reason or "").strip()[:200]
         item.event.set()
         return {"ok": True, "approval_id": approval_id, "decision": decision}
 
-    def cancel_run(self, run_id: str) -> dict[str, Any]:
+    def steer_run(self, run_id: str, text: str, *, client_id: str | None = None) -> dict[str, Any]:
+        """向正在执行中的 AgentRun 注入补充/修正指令；若任务已结束返回 injected=False。"""
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            raise APIError(400, "插入指令内容不能为空")
+        if len(cleaned) > 8000:
+            raise APIError(400, "单次插入指令不能超过 8000 字符")
+        cid = normalize_client_id(client_id) if client_id else None
+        with self._lock:
+            run = self._runs.get(run_id)
+        if run is None or run.finished or run.cancel_event.is_set():
+            return {"ok": True, "injected": False, "run_id": run_id}
+        if cid is not None and run.client_id not in (cid, "default"):
+            raise APIError(403, "无权向其他客户端的任务插入指令")
+        run.steer_queue.put(cleaned)
+        return {"ok": True, "injected": True, "run_id": run_id}
+
+    def cancel_run(self, run_id: str, *, client_id: str | None = None) -> dict[str, Any]:
+        cid = normalize_client_id(client_id) if client_id else None
         with self._lock:
             run = self._runs.get(run_id)
         if run is None:
             return {"ok": True, "cancelled": False, "run_id": run_id}
+        if cid is not None and run.client_id not in (cid, "default"):
+            raise APIError(403, "无权中止其他客户端的任务")
         run.cancel_event.set()
         # 唤醒该 run 下的所有挂起审批，避免线程卡死
         with self._lock:
@@ -1209,6 +1347,7 @@ def handle_ai_http_request(handler, method: str, parts: list[str]) -> bool:
     if ai_service is None:
         raise APIError(503, "AI 助手服务未启用")
 
+    header_cid = (handler.headers.get("X-AI-Client-Id") or "").strip() or None
     action = parts[2]
     if method == "GET" and len(parts) == 3 and action == "config":
         handler._send_json(200, ai_service.get_config())
@@ -1220,32 +1359,49 @@ def handle_ai_http_request(handler, method: str, parts: list[str]) -> bool:
         handler._send_json(200, ai_service.test_connection(handler._body(optional=True)))
         return True
     if method == "GET" and len(parts) == 3 and action == "sessions":
-        handler._send_json(200, {"sessions": ai_service.list_sessions()})
+        handler._send_json(200, {"sessions": ai_service.list_sessions(client_id=header_cid)})
         return True
     if method == "POST" and len(parts) == 3 and action == "sessions":
         payload = handler._body(optional=True)
-        handler._send_json(201, ai_service.create_session(str(payload.get("title") or "")))
+        cid = header_cid or payload.get("client_id") or "default"
+        handler._send_json(201, ai_service.create_session(str(payload.get("title") or ""), client_id=str(cid)))
         return True
     if method == "DELETE" and len(parts) == 4 and action == "sessions":
-        handler._send_json(200, ai_service.delete_session(parts[3]))
+        handler._send_json(200, ai_service.delete_session(parts[3], client_id=header_cid))
         return True
     if method == "POST" and len(parts) == 4 and action == "approvals":
         payload = handler._body()
+        cid = header_cid or payload.get("client_id")
         handler._send_json(
             200,
             ai_service.resolve_approval(
                 parts[3],
                 str(payload.get("decision") or "").strip(),
                 str(payload.get("reason") or ""),
+                client_id=str(cid) if cid else None,
             ),
         )
         return True
     if method == "POST" and len(parts) == 5 and action == "runs" and parts[4] == "cancel":
-        handler._send_json(200, ai_service.cancel_run(parts[3]))
+        payload = handler._body(optional=True)
+        cid = header_cid or payload.get("client_id")
+        handler._send_json(200, ai_service.cancel_run(parts[3], client_id=str(cid) if cid else None))
+        return True
+    if method == "POST" and len(parts) == 5 and action == "runs" and parts[4] == "steer":
+        payload = handler._body()
+        cid = header_cid or payload.get("client_id")
+        handler._send_json(
+            200,
+            ai_service.steer_run(
+                parts[3],
+                str(payload.get("text") or ""),
+                client_id=str(cid) if cid else None,
+            ),
+        )
         return True
     if method == "POST" and len(parts) == 3 and action == "chat":
         payload = handler._body()
-        run = ai_service.start_chat_run(payload)
+        run = ai_service.start_chat_run(payload, client_id=header_cid)
         _stream_sse_run(handler, run)
         return True
     return False

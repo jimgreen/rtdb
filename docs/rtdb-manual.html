@@ -1459,7 +1459,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
             </thead>
             <tbody>
               <tr><td><code>POST / GET / DELETE</code></td><td><code>/mcp</code> · <code>/api/mcp</code></td><td>标准 MCP Streamable HTTP 接口（供 AI 客户端直接调用全部 25 项工具与资源）</td></tr>
-              <tr><td><code>GET / PUT / POST</code></td><td><code>/api/ai/config</code> · <code>/api/ai/chat</code> · <code>/api/ai/approvals/{id}</code></td><td>内置 DeepSeek + Agent Harness AI 助手配置、SSE 流式推理、审批与中止接口</td></tr>
+              <tr><td><code>GET / PUT / POST</code></td><td><code>/api/ai/config</code> · <code>/api/ai/chat</code> · <code>/api/ai/runs/{id}/steer</code> · <code>/api/ai/approvals/{id}</code></td><td>内置 DeepSeek + Agent Harness AI 助手配置、SSE 流式推理、运行中插入指令、审批与中止（按 <code>X-AI-Client-Id</code> 隔离，支持 50+ 并发）</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual</code></td><td>在线打开本软件说明书（HTML）</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual/download?format=html|pdf</code></td><td>以附件形式下载离线 HTML 或 A4 矢量 PDF 说明书</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/health</code></td><td>查看服务健康状态、SQLite 版本、WAL/FULL 持久化与目录配置</td></tr>
@@ -1525,15 +1525,17 @@ with users.transaction() as batch:             # 多个更新打包进 1 个 WAL
           </table>
         </div>
 
-        <h3>10.4 内置 AI 助手弹窗（DeepSeek + Agent Harness）</h3>
+        <h3>10.4 内置 AI 助手工作台弹窗（DeepSeek + Agent Harness）</h3>
         <p>
-          Web 管理终端顶栏内置<strong>「AI 助手」</strong>入口（快捷键 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>），点击后弹出可自由拖拽、右下角缩放与一键最大化的非阻塞浮动窗口，不遮挡背后数据表，并完整适配 14 套深浅主题与中/英/俄三语。
+          Web 管理终端顶栏内置<strong>「AI 助手」</strong>入口（快捷键 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>），点击后弹出默认 <code>880×640</code> 的非阻塞工程工作台窗口：支持标题栏拖拽、四边与右下角自由调节大小、一键最大化/还原及位置记忆，100% 跟随主画面 14 套深浅/科幻主题（含结果页内嵌 HTML 预览 <code>iframe</code> 实时换肤）与中/英/俄三语。
         </p>
         <ul>
-          <li><strong>零依赖接入 DeepSeek：</strong>支持 <code>deepseek-chat</code>（V3 工具调用主力）与 <code>deepseek-reasoner</code>（R1，流式折叠展示推理过程），并支持自定义 OpenAI 兼容 Base URL。可通过环境变量 <code>DEEPSEEK_API_KEY</code> 注入，或在弹窗右上角齿轮「配置」中保存并一键「测试连通」（服务端落盘保护，前端仅展示掩码）。</li>
-          <li><strong>Agent Harness 上下文与工具编排：</strong>每次提问自动携带当前工作区、数据库、当前表字段速览与 SQL 输入框内容，直接调度上述全部 25 个 <code>rtdb_*</code> MCP 工具，内置步数上限（4–20 步）、大结果截断与连续报错熔断保护。</li>
-          <li><strong>三级权限与人工审批护栏（HITL）：</strong>支持在弹窗顶部下拉切换 <code>只读巡检</code>（仅放行查询与纯 <code>SELECT/WITH</code>）、<code>读写受控</code>（默认，只读自动执行，任何写/高危操作暂停弹出审批卡）和 <code>自动普通写</code>（普通写自动放行，5 个高危写工具依然强制弹出审批卡人工确认，默认聚焦「拒绝」）。</li>
-          <li><strong>与主界面双向联动：</strong>内置「当前表体检 / 异常值筛查 / SQL 诊断 / 全库巡检 / 变更复盘」快捷芯片；AI 输出的 <code>SQL</code> 代码块自带「填入 SQL 栏 / 立即执行 / 复制」按钮；经审批完成写入、建表或结构迁移后，主界面自动刷新表列表与结果表格。</li>
+          <li><strong>零依赖接入 DeepSeek：</strong>支持 <code>deepseek-chat</code>（V3 工具调用主力）与 <code>deepseek-reasoner</code>（R1，流式折叠展示推理过程）及自定义 OpenAI 兼容 Base URL；可通过环境变量 <code>DEEPSEEK_API_KEY</code> 或弹窗右上角齿轮「配置」保存并一键「测试连通」（服务端落盘保护，前端仅显示掩码）。</li>
+          <li><strong>左侧历史指令栏（IndexedDB 持久化）：</strong>可折叠、可拖拽调宽并带平滑滑动指示器；支持关键词高亮搜索、按时间（今天 / 近24h / 近7天 / 近30天）与按状态筛选，底部输入框按 <kbd>↑</kbd>/<kbd>↓</kbd> 可快速翻找历史指令；支持条目删除与右键菜单（填入重发 / 删除单条 / 删除当前筛选 / 清空全部历史），全部删除均弹二次确认框且锁定执行中任务。</li>
+          <li><strong>独立「结果」直览页与宽屏「分屏」视图：</strong>顶部提供 <code>日志</code> / <code>结果</code> / <code>分屏</code> 三态单行分页（<kbd>Alt</kbd>+<kbd>1/2/S</kbd>，分屏分隔条可拖拽调比例）；「结果」页支持上一份/下一份切换（<kbd>Alt</kbd>+<kbd>←/→</kbd>）、内嵌 HTML 网页渲染与原文切换、一键复制、打印/另存 PDF 与下载 <code>.md/.html</code>。</li>
+          <li><strong>等候指令排队与运行中「插入指令（Steer）」：</strong>当前任务执行期间继续发送或点快捷芯片会自动进入「等候序列」托盘，支持拖拽/上下调序、撤回编辑、删除指令以及点击「插入当前」实时注入正在运行的 Harness（过程卡片以 <code>↳ 附带补充 / 修正</code> 展示提交→注入→落实状态），前序任务完成后队列自动按序出队执行。</li>
+          <li><strong>三级安全护栏与 50+ 人并发隔离：</strong>支持 <code>只读巡检</code> / <code>读写受控</code> / <code>自动普通写</code>，高危写操作始终强制弹出审批卡人工确认；后端基于 <code>X-AI-Client-Id</code> 实现多租户会话、运行态、审批与插入指令严格隔离（跨端越权返 <code>403</code>），支持 <strong>64 路全局并行</strong>与 <strong>512 会话池</strong>（轻松满足 50+ 人同时独立使用不冲突）。</li>
+          <li><strong>与主界面双向联动：</strong>内置「当前表体检 / 异常值筛查 / SQL 诊断 / 全库巡检 / 变更复盘」快捷芯片；日志页与结果页中的 <code>SQL</code> 代码块均自带「填入 SQL 栏 / 立即执行 / 复制」按钮；经审批完成写入、建表或结构迁移后，主界面自动刷新表列表与结果表格。</li>
         </ul>
       </section>
 

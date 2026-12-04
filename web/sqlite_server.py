@@ -407,7 +407,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match, Mcp-Session-Id')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match, Mcp-Session-Id, X-AI-Client-Id')
         self.end_headers()
 
     def do_GET(self):
@@ -834,9 +834,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
 
 
 class SQLiteHTTPServer(ThreadingHTTPServer):
-    # A reload can request many scripts while upload connections are closing.
-    # Keep that brief burst queued instead of using socketserver's backlog of 5.
-    request_queue_size = 64
+    # 支持 50+ 并发用户同时保持 SSE 长连接、审批、Steer 与常规管理请求。
+    request_queue_size = 256
     daemon_threads = True
 
     def server_close(self):
