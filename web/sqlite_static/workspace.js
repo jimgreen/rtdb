@@ -337,10 +337,12 @@ function renderWorkspaceTree() {
   const focused = target.contains(document.activeElement) ? document.activeElement.dataset.workspaceControl : null;
   const scrollTop = target.scrollTop;
 
-  function fileRow(file, directory) {
+  function fileRow(file, directory, depth) {
     const relative = workspaceDatabasePath(directory, file.filename);
+    const level = Math.min(depth, 3);
     const item = node('li');
     const row = node('div', null, 'workspace-tree-row workspace-file-row');
+    row.dataset.depth = String(level);
     const button = action('▤  ' + file.filename, async () => {
       if (file.selectable === false) {
         el('workspace-path').value = relative;
@@ -351,6 +353,7 @@ function renderWorkspaceTree() {
     }, 'workspace-tree-choice workspace-file-name');
     button.title = relative;
     button.dataset.workspaceControl = 'file:' + relative;
+    button.dataset.depth = String(level);
     button.disabled = file.selectable === undefined;
     row.append(button);
     if (file.selectable !== undefined) {
@@ -369,8 +372,10 @@ function renderWorkspaceTree() {
     return item;
   }
 
-  function makeList(directory) {
+  function makeList(directory, depth = 0) {
+    const level = Math.min(depth, 3);
     const list = node('ul', null, 'workspace-tree-list');
+    list.dataset.depth = String(level);
     const children = workspaceTree.children.get(directory) || [];
     for (const child of children) {
       const item = node('li');
@@ -383,25 +388,26 @@ function renderWorkspaceTree() {
       }, 'workspace-tree-choice workspace-folder');
       folder.title = child.path;
       folder.dataset.workspaceControl = 'folder:' + child.path;
+      folder.dataset.depth = String(level);
       folder.setAttribute('aria-label', '目录 ' + child.path);
       folder.setAttribute('aria-expanded', String(expanded));
       if (child.path === workspaceTree.browsingPath) folder.classList.add('selected');
       item.append(folder);
-      if (expanded) item.append(makeList(child.path));
+      if (expanded) item.append(makeList(child.path, depth + 1));
       list.append(item);
     }
 
     const listing = workspaceTree.files.get(directory);
     const candidates = workspaceTree.nodes.get(directory)?.files || [];
     const files = listing?.files || candidates.map(filename => ({ filename }));
-    for (const file of files) list.append(fileRow(file, directory));
+    for (const file of files) list.append(fileRow(file, directory, depth));
     if (listing?.error) list.append(node('li', listing.error, 'workspace-list-message error-text'));
     else if (listing && !listing.files) list.append(node('li', '正在检查数据库…', 'workspace-list-message muted'));
     else if (!children.length && !files.length) list.append(node('li', '此目录没有子目录或数据库', 'workspace-list-message muted'));
     return list;
   }
 
-  target.replaceChildren(makeList(workspaceTree.viewPath));
+  target.replaceChildren(makeList(workspaceTree.viewPath, 0));
   target.scrollTop = scrollTop;
   if (focused) {
     [...target.querySelectorAll('[data-workspace-control]')]
