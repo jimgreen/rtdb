@@ -745,7 +745,7 @@
         <li><a class="toc-sub" href="#tut-4">示例 4：有数据表加字段与配索引</a></li>
         <li><a class="toc-sub" href="#tut-5">示例 5：侧栏图标轨、排序与换肤</a></li>
         <li><a class="toc-sub" href="#tut-6">示例 6：采样点监控、体检与查日志</a></li>
-        <li><a href="#sec-api">10. REST API 与 Python SDK</a></li>
+        <li><a href="#sec-api">10. API、SDK、MCP 与 AI 助手</a></li>
         <li><a href="#sec-faq">11. 常见问题与安全边界</a></li>
         <li><a href="#sec-summary">12. 项目总结</a></li>
       </ul>
@@ -767,7 +767,7 @@
             <span><strong>默认端口：</strong>SQLite 主管理终端 <code>8878</code> / 统一入口 <code>8877</code></span>
             <span><strong>支持引擎：</strong>SQLite 多表 / File-Mapped mmap / Redis</span>
             <span><strong>支持格式：</strong><code>.db</code> / <code>dbdef</code> / <code>.e</code> / <code>.xlsx/.xls</code> / <code>.csv</code> / <code>.json</code></span>
-            <span><strong>界面能力：</strong>14 套主题 · 中/英/俄三语 · 虚拟表格 · 双轴曲线</span>
+            <span><strong>界面能力：</strong>14 套主题 · 中/英/俄三语 · 虚拟表格 · 双轴曲线 · AI 助手</span>
             <span><strong>版面规格：</strong>ISO 216 A4 纵向（210×297 mm），适配黑白/彩色打印</span>
           </div>
           <div class="cover-footer-note print-only">
@@ -796,7 +796,7 @@
           <li class="is-sub"><span class="print-toc-num">9.4</span><span>示例教学 4：给已有数据的表加字段、配索引、预检迁移并落盘（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.5</span><span>示例教学 5：高效侧边栏工作流：52px 图标轨、浮出菜单、调表序、换肤（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.6</span><span>示例教学 6：配置实时采样点、做运维体检并查审计日志（4 步 4 图）</span></li>
-          <li><span class="print-toc-num">10</span><span>REST API 与 Python SDK 常用示例</span><span class="print-toc-hint">接口速查 · 代码示例</span></li>
+          <li><span class="print-toc-num">10</span><span>REST API、Python SDK、MCP 与 AI 助手</span><span class="print-toc-hint">API · MCP · DeepSeek</span></li>
           <li><span class="print-toc-num">11</span><span>常见问题与安全边界</span><span class="print-toc-hint">排障对照表</span></li>
           <li><span class="print-toc-num">12</span><span>项目总结</span><span class="print-toc-hint">落地价值 · 边界取舍 · 维护建议</span></li>
         </ul>
@@ -1449,7 +1449,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
            第 10 章：REST API、Python SDK 与 MCP 服务
            ===================================================================== -->
       <section id="sec-api" class="chapter">
-        <h2><span class="sec-no">10</span> REST API、Python SDK 与 MCP 服务</h2>
+        <h2><span class="sec-no">10</span> REST API、Python SDK、MCP 与 AI 助手</h2>
 
         <h3>10.1 常用 HTTP 接口速查</h3>
         <div class="table-wrap">
@@ -1459,6 +1459,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
             </thead>
             <tbody>
               <tr><td><code>POST / GET / DELETE</code></td><td><code>/mcp</code> · <code>/api/mcp</code></td><td>标准 MCP Streamable HTTP 接口（供 AI 客户端直接调用全部 25 项工具与资源）</td></tr>
+              <tr><td><code>GET / PUT / POST</code></td><td><code>/api/ai/config</code> · <code>/api/ai/chat</code> · <code>/api/ai/approvals/{id}</code></td><td>内置 DeepSeek + Agent Harness AI 助手配置、SSE 流式推理、审批与中止接口</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual</code></td><td>在线打开本软件说明书（HTML）</td></tr>
               <tr><td><code>GET</code></td><td><code>/manual/download?format=html|pdf</code></td><td>以附件形式下载离线 HTML 或 A4 矢量 PDF 说明书</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/health</code></td><td>查看服务健康状态、SQLite 版本、WAL/FULL 持久化与目录配置</td></tr>
