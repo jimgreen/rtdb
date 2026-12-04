@@ -196,7 +196,7 @@
       color: var(--text-muted);
     }
 
-    /* 正文区域：严格按标准 A4 纸张宽度（210mm）排版，所见即所打 */
+    /* 正文区域：严格按标准 A4 纸张宽度（210mm）排版，所见即所打，严禁任何图片或表格超宽 */
     .doc-main {
       width: 210mm;
       max-width: 100%;
@@ -206,6 +206,13 @@
       padding: 18mm 16mm 20mm;
       box-shadow: 0 12px 34px rgba(15, 23, 42, 0.10);
       min-width: 0;
+      box-sizing: border-box;
+      overflow-x: hidden;
+    }
+    section.chapter, .tutorial-box, .step-card {
+      max-width: 100%;
+      box-sizing: border-box;
+      overflow-x: hidden;
     }
     .print-only { display: none; }
     .cover-bar {
@@ -428,10 +435,14 @@
     .callout.ok { border-left-color: var(--success); background: #f0fdf7; }
     .callout strong { color: var(--text-primary); }
 
-    /* 图框与实景截图 */
+    /* 图框与实景截图（全站严格防超宽约束） */
     figure.shot {
       margin: 12px 0 18px;
       padding: 10px;
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
+      overflow: hidden;
       border: 1px solid var(--border);
       border-radius: 10px;
       background: #fbfdff;
@@ -439,8 +450,13 @@
     }
     figure.shot img {
       display: block;
-      width: 100%;
+      width: auto;
+      max-width: 100%;
       height: auto;
+      max-height: 460px;
+      margin: 0 auto;
+      object-fit: contain;
+      box-sizing: border-box;
       border-radius: 6px;
       border: 1px solid #e2e8f0;
     }
@@ -583,14 +599,22 @@
       }
       .doc-topbar, .doc-toc { display: none !important; }
       .print-only { display: block !important; }
-      .doc-shell { display: block; max-width: none; padding: 0; margin: 0; }
+      .doc-shell { display: block; width: 100%; max-width: 100%; padding: 0; margin: 0; box-sizing: border-box; }
       .doc-main {
-        width: auto;
-        max-width: none;
+        width: 100%;
+        max-width: 100%;
         border: 0;
         box-shadow: none;
         padding: 0;
         border-radius: 0;
+        box-sizing: border-box;
+        overflow-x: hidden;
+      }
+      section.chapter, .tutorial-box, .step-card, figure.shot {
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+        overflow-x: hidden !important;
       }
       /* 第 1 页：独立标准 A4 封面页 */
       .doc-hero {
@@ -662,16 +686,20 @@
       .step-card p { font-size: 8.9pt; line-height: 1.48; margin-bottom: 4pt; }
       figure.shot {
         margin: 6pt 0 9pt;
-        padding: 5pt;
+        padding: 4pt;
         box-shadow: none;
         border-radius: 5px;
       }
-      /* 精准限高：每张 A4 纸可稳稳排入 2 个完整图文步骤卡片，杜绝半页白板 */
+      /* 精准限宽且限高：严禁任何截图超宽，同时每张 A4 纸可稳稳排入 2 个完整图文步骤卡片 */
       figure.shot img {
-        max-height: 82mm;
-        width: auto;
-        max-width: 100%;
+        display: block;
+        width: auto !important;
+        max-width: 100% !important;
+        height: auto !important;
+        max-height: 78mm !important;
         margin: 0 auto;
+        object-fit: contain;
+        box-sizing: border-box;
       }
       figure.shot figcaption {
         margin-top: 4pt;
@@ -745,13 +773,14 @@
         <li><a href="#sec-schema">6. 表结构迁移、曲线与采样点</a></li>
         <li><a href="#sec-ops">7. 运维诊断、审计日志与任务</a></li>
         <li><a href="#sec-theme">8. 主题、多语言与快捷键</a></li>
-        <li><a href="#sec-tutorials">9. 示例教学（25 步全截图）</a></li>
+        <li><a href="#sec-tutorials">9. 示例教学（31 步全截图）</a></li>
         <li><a class="toc-sub" href="#tut-1">示例 1：建库、建表与改数保存</a></li>
         <li><a class="toc-sub" href="#tut-2">示例 2：多行 SQL、执行计划与导出</a></li>
         <li><a class="toc-sub" href="#tut-3">示例 3：双轴曲线与图上改数联动</a></li>
         <li><a class="toc-sub" href="#tut-4">示例 4：有数据表加字段与配索引</a></li>
         <li><a class="toc-sub" href="#tut-5">示例 5：侧栏图标轨、排序与换肤</a></li>
         <li><a class="toc-sub" href="#tut-6">示例 6：采样点监控、体检与查日志</a></li>
+        <li><a class="toc-sub" href="#tut-7">示例 7：AI 工作台查数、排队与审批</a></li>
         <li><a href="#sec-api">10. API、SDK、MCP 与 AI 助手</a></li>
         <li><a href="#sec-faq">11. 常见问题与安全边界</a></li>
         <li><a href="#sec-summary">12. 项目总结</a></li>
@@ -765,7 +794,7 @@
           <div class="doc-hero-kicker">RTDB USER MANUAL · A4 标准打印版（210mm × 297mm）</div>
           <h1>RTDB 实时数据库与 Web 管理终端<br>软件说明书</h1>
           <p class="doc-hero-desc">
-            这是一份写给现场工程人员、调度调试员和研发同事看的实操手册。全书用直白的话讲清楚 RTDB 用来干什么、怎么启动、每个按钮点了会怎样，并配了 34 张真实运行界面截图和 6 套从头做到尾的示例教学，照着做一遍就能上手；页面与导出 PDF 均严格按标准 A4 纸张版式设计，可直接双面打印装订成册。
+            这是一份写给现场工程人员、调度调试员和研发同事看的实操手册。全书用直白的话讲清楚 RTDB 用来干什么、怎么启动、每个按钮点了会怎样，坚持<strong>每一项操作均配真实运行界面截图（共 49 张高清实景截图）</strong>，并附带 <strong>7 套端到端示例教学（31 个图文步骤）</strong>，照着做一遍就能上手；页面与导出 PDF 均严格按标准 A4 纸张版式设计，所有截图自适应版心宽度、绝不超宽，可直接双面打印装订成册。
           </p>
         </div>
         <div>
@@ -796,13 +825,14 @@
           <li><span class="print-toc-num">06</span><span>表结构迁移、曲线与采样点</span><span class="print-toc-hint">安全迁移 · 索引 · 双轴图</span></li>
           <li><span class="print-toc-num">07</span><span>运维诊断、审计日志与任务</span><span class="print-toc-hint">体检 · 事务回执 · 按日日志</span></li>
           <li><span class="print-toc-num">08</span><span>主题、多语言与快捷键</span><span class="print-toc-hint">14 套主题 · 三语 · 快捷键</span></li>
-          <li><span class="print-toc-num">09</span><span>示例教学（6 大场景 · 25 步全截图）</span><span class="print-toc-hint">手把手跟练</span></li>
+          <li><span class="print-toc-num">09</span><span>示例教学（7 大场景 · 31 步全截图）</span><span class="print-toc-hint">手把手跟练</span></li>
           <li class="is-sub"><span class="print-toc-num">9.1</span><span>示例教学 1：从零新建数据库、建表、修改数据并安全保存（5 步 5 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.2</span><span>示例教学 2：多行 SQL 筛选、收藏常用语句、看执行计划并导出 CSV（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.3</span><span>示例教学 3：绘制双轴彩色曲线，并实现图上改数与表格联动（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.4</span><span>示例教学 4：给已有数据的表加字段、配索引、预检迁移并落盘（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.5</span><span>示例教学 5：高效侧边栏工作流：52px 图标轨、浮出菜单、调表序、换肤（4 步 4 图）</span></li>
           <li class="is-sub"><span class="print-toc-num">9.6</span><span>示例教学 6：配置实时采样点、做运维体检并查审计日志（4 步 4 图）</span></li>
+          <li class="is-sub"><span class="print-toc-num">9.7</span><span>示例教学 7：AI 助手工作台实操：配置、分屏诊断、审批、排队与插入修正（6 步 6 图）</span></li>
           <li><span class="print-toc-num">10</span><span>REST API、Python SDK、MCP 与 AI 助手</span><span class="print-toc-hint">API · MCP · DeepSeek</span></li>
           <li><span class="print-toc-num">11</span><span>常见问题与安全边界</span><span class="print-toc-hint">排障对照表</span></li>
           <li><span class="print-toc-num">12</span><span>项目总结</span><span class="print-toc-hint">落地价值 · 边界取舍 · 维护建议</span></li>
@@ -994,8 +1024,8 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
         </ul>
 
         <figure class="shot">
-          <img src="{{IMG:03_db_switcher.jpg}}" alt="顶栏数据库快速切换菜单">
-          <figcaption><strong>图 4-1 顶栏快速切库下拉：</strong>一眼看清当前目录下的库文件与中文备注，并可直接跳转到打开本地文件或浏览整个工作区目录。</figcaption>
+          <img src="{{IMG:03_db_switcher.jpg}}" alt="数据库文件管理与多级目录树递减字号层次">
+          <figcaption><strong>图 4-1 数据库文件管理与多级目录树（分级字号层次）：</strong>双击顶栏标题或通过切库下拉打开，支持按层级展开嵌套工作区目录树（一级/二级/三级目录与数据库文件逐级递减字号，层次一目了然），并集中提供上一级、根目录、使用此目录、新建目录、新建数据库及上传本地文件入口。</figcaption>
         </figure>
 
         <h3>4.2 本地 E / Excel / CSV 文件免导入直接编辑</h3>
@@ -1007,6 +1037,11 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <li><strong>全功能直接用：</strong>表格编辑、搜表、SQL 查询、按列筛选、画双轴曲线全部照常工作，Excel 还支持直接点「新建表」增加新 Sheet。</li>
           <li><strong>未落盘防丢与一键回写：</strong>表内按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 提交后，顶栏「保存文件」按钮会亮起未落盘提示点，关闭网页或退出本地文件前都会主动拦截提醒；按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> 或点「保存文件」即可按原格式写回磁盘，点旁边的 <code>×</code> 秒切回原来的服务端数据库。</li>
         </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:11_local_file_session.jpg}}" alt="本地 CSV/E 文件免导入直接编辑会话">
+          <figcaption><strong>图 4-2 本地文件免导入编辑实景（<code>[CSV] qinling_shift_log.csv</code>）：</strong>顶栏自动切换为当前本地文件名并亮起「保存文件」与关闭 <code>×</code> 按钮，表格内直接双击改数后工具栏同步出现「预览 / 保存(1) / 撤销」，改完即可原格式写回磁盘。</figcaption>
+        </figure>
       </section>
 
       <!-- =====================================================================
@@ -1024,6 +1059,11 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <li><strong>无感自动刷新与后台节能：</strong>工具栏最右边可以设 <code>1s / 5s / 10s / 30s / 60s</code> 或自定义秒数自动刷新；如果后台数据没变，表格不会重绘闪烁，选区和滚动条纹丝不动；切到其他浏览器标签页时会自动暂停轮询省 CPU，切回前台自动恢复。</li>
         </ul>
 
+        <figure class="shot">
+          <img src="{{IMG:12_grid_browse_filter.jpg}}" alt="数据表格浏览、快捷筛选与选中区域统计汇总">
+          <figcaption><strong>图 5-1 表格浏览、筛选与选区实时统计：</strong>主键列固定左侧并带 <code>KEY</code> 徽标；鼠标框选 3 个有功功率单元格后，表格左下方即时汇总 <code>均值 133.067 · 最小 118.2 · 最大 148.6 · 求和 399.2</code>，上方可随时按字段条件快捷筛选。</figcaption>
+        </figure>
+
         <h3>5.2 改数据、批量粘贴、草稿保护与 409 冲突合并</h3>
         <ul>
           <li><strong>所见即所得编辑与单值填充粘贴：</strong>双击普通单元格直接改，布尔列点一下复选框切换，下拉枚举列直接选；支持 Excel 式<strong>复制 1 个数值后框选整列或矩形区域按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 一键填满</strong>（自动跳过受保护的主键列），大表拖拽调好的列宽按库独立记忆并可一键重置。</li>
@@ -1032,6 +1072,16 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <li><strong>多人同时改不静默覆盖（409 冲突）：</strong>保存时会核对每一行的版本号。如果别人刚改了同一条记录，保存会被安全拦住，并弹出对比窗口列出「你打开时的原值 / 服务器现在的值 / 你改的值」，每个字段让你自己勾选留谁的，合并完再按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存。</li>
         </ul>
 
+        <figure class="shot">
+          <img src="{{IMG:13_batch_edit_draft.jpg}}" alt="多行批量修改弹窗">
+          <figcaption><strong>图 5-2 选中多行批量修改弹窗：</strong>框选多行记录后点击工具栏「批量」，按需添加多个目标字段统一赋值（亦支持置空 <code>NULL</code> 或勾选 JSON 模式编辑），单事务安全提交。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:13b_import_data_dialog.jpg}}" alt="本地数据与表定义导入弹窗">
+          <figcaption><strong>图 5-3 导入数据 / 表定义弹窗：</strong>点击「导入」选择本地 JSON / CSV / dbdef / E 文件，可设定文本编码与追加/覆盖导入方式，并直达「大文件 CSV 续传」与「dbdef / E 导入」专用通道。</figcaption>
+        </figure>
+
         <h3>5.3 单行 / 多行 SQL、快捷筛选与右键菜单</h3>
         <p>
           表格上方集成了一套完整的查询栏：平时写简单查询直接在单行框敲完按 <kbd>Enter</kbd>；不想写 SQL 可以用旁边的「快捷筛选」选字段、选运算符（<code>= / != / &gt; / LIKE / 为空</code>）点对勾；写长 SQL 时点输入框右边 <code>&lt;&gt;</code> 图标展开<strong>多行 SQL 抽屉</strong>，支持收藏常用语句和看<strong>执行计划</strong>。
@@ -1039,7 +1089,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <figure class="shot">
           <img src="{{IMG:04_sql_drawer_context_menu.jpg}}" alt="多行 SQL 抽屉与表格右键菜单">
-          <figcaption><strong>图 5-1 多行 SQL 抽屉与右键上下文菜单：</strong>上方展开多行编辑器、常用 SQL 收藏下拉和「执行计划」按钮；表格单元格上点右键即可直达复制粘贴、快捷筛选、行操作、草稿恢复、绘制曲线、采样点与导入导出。</figcaption>
+          <figcaption><strong>图 5-4 多行 SQL 抽屉与右键上下文菜单：</strong>上方展开多行编辑器、常用 SQL 收藏下拉和「执行计划」按钮；表格单元格上点右键即可直达复制粘贴、快捷筛选、行操作、草稿恢复、绘制曲线、采样点与导入导出。</figcaption>
         </figure>
 
         <div class="callout warn">
@@ -1073,6 +1123,11 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <li><strong>图上直接改数：</strong>按住曲线上的某个数据点上下拖动，对应表格单元格的数值会实时跟着变并标黄待保存；拖完按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 写库，不满意按 <kbd>Ctrl</kbd>+<kbd>Z</kbd> 一步撤回。</li>
         </ul>
 
+        <figure class="shot">
+          <img src="{{IMG:05_interactive_chart.jpg}}" alt="双轴交互曲线与表格联动实景">
+          <figcaption><strong>图 6-2 双轴交互曲线与表格联动：</strong>点击「一键绘制数值列」或右键数值选区即刻生成多条彩色曲线，支持为每条曲线独立指定左/右纵轴，并支持在曲线上直接拖拽点位联动上方表格修改数值。</figcaption>
+        </figure>
+
         <h3>6.3 采样点定义与实时趋势</h3>
         <p>
           想持续盯住某台设备的有功功率、母线电压或开关状态随时间怎么变化？切到 <strong>「采样点定义」</strong> 页签点「+ 添加采样点」（或在表格单元格上右键直接「设为采样点」），选好表、主键行、数值/布尔字段、采样周期（<code>1s ~ 300s</code>）和后台留存点数，切到底部 <strong>「采样」</strong> 页就能看到不断滚动刷新的实时趋势图，还支持把整套采样方案导出成 JSON 供下次一键导入。
@@ -1080,7 +1135,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <figure class="shot">
           <img src="{{IMG:07_sample_trends.jpg}}" alt="添加采样点配置窗口">
-          <figcaption><strong>图 6-2 添加采样点配置弹窗：</strong>通过下拉选择直接绑定数据表、主键记录行、监测字段、左/右轴、采样周期与后台留存点数，免去手敲主键和字段名。</figcaption>
+          <figcaption><strong>图 6-3 添加采样点配置弹窗：</strong>通过下拉选择直接绑定数据表、主键记录行、监测字段、左/右轴、采样周期与后台留存点数，免去手敲主键和字段名。</figcaption>
         </figure>
       </section>
 
@@ -1102,12 +1157,22 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
           <figcaption><strong>图 7-1 运维诊断中心：</strong>一屏掌握数据库体积健康、磁盘占用留存、后台任务队列及近几次请求的服务端/前端耗时明细。</figcaption>
         </figure>
 
-        <h3>7.2 事务内回执与后台长任务</h3>
+        <h3>7.2 事务内回执、整库快照与后台长任务</h3>
         <ul>
           <li><strong>不怕断网重复写：</strong>网页提交修改前会先生成 32 位 <code>request_id</code>，后端把业务修改和回执凭证（<code>rtdb_web_commits</code>）放在同一个 SQLite 事务里提交。就算提交完正好断网或重启服务，前端只查原任务状态拿结果，绝不会把同一批数据写两遍。</li>
-          <li><strong>慢操作不卡页面：</strong>批量导入、备份恢复等超过 30ms 的操作会自动转成后台任务（HTTP <code>202</code>），任务记录存在 <code>.web-tasks/ledger.sqlite</code>，网页通过长轮询实时显示进度，并允许在安全节点取消。</li>
-          <li><strong>回执压缩不丢凭证：</strong>点「回执压缩」可以把超过设定天数（默认 7 天）的历史明细用 zlib 压缩进 <code>rtdb_web_receipt_archive</code>（带 SHA-256 校验），减小体积同时继续保住防重放凭证。</li>
+          <li><strong>慢操作不卡页面（整库快照与后台任务）：</strong>整库快照、批量导入、备份恢复等长耗时操作自动在后台异步执行，任务记录存于 <code>.web-tasks/ledger.sqlite</code>，快照生成后可直接下载或一键「恢复为新库」且不覆盖原库。</li>
+          <li><strong>存储清理与回执压缩：</strong>点「存储清理」可分别配置上传暂存、整库快照、任务详情的留存天数并预览清理；点「回执压缩」可将过期明细 zlib 压缩归档至 <code>rtdb_web_receipt_archive</code>（带 SHA-256 校验），减体积不丢防重放凭证。</li>
         </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:14_ops_tasks_snapshot.jpg}}" alt="整库快照生成与恢复为新库弹窗">
+          <figcaption><strong>图 7-2 整库快照 / 恢复弹窗：</strong>点击「生成当前库快照」即刻落盘一致备份（显示时间、大小与表数），支持打包下载、上传本地快照，或选中任一快照输入新库名「恢复为新库」。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:14b_storage_receipts.jpg}}" alt="存储空间清理与留存策略维护弹窗">
+          <figcaption><strong>图 7-3 存储维护与留存策略弹窗：</strong>分类量化上传暂存、整库快照、任务账本与日期日志的磁盘占用，支持按类别调整保留天数并在确认清理前先扫描预览。</figcaption>
+        </figure>
 
         <h3>7.3 持久化按日审计日志</h3>
         <p>
@@ -1116,7 +1181,7 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <figure class="shot">
           <img src="{{IMG:09_audit_logs.jpg}}" alt="底部持久化操作日志界面">
-          <figcaption><strong>图 7-2 底部审计日志页：</strong>支持按日期、关键词、类别与状态多条件过滤，红/绿徽章清晰区分成败与耗时，右侧可直接配置保留天数或导出当前页日志。</figcaption>
+          <figcaption><strong>图 7-4 底部审计日志页：</strong>支持按日期、关键词、类别与状态多条件过滤，红/绿徽章清晰区分成败与耗时，右侧可直接配置保留天数或导出当前页日志。</figcaption>
         </figure>
       </section>
 
@@ -1161,15 +1226,20 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
             </tbody>
           </table>
         </div>
+
+        <figure class="shot">
+          <img src="{{IMG:15_shortcuts_modal.jpg}}" alt="快捷键速查弹窗实景">
+          <figcaption><strong>图 8-2 快捷键速查弹窗：</strong>点击顶栏右上角 <code>?</code> 图标或在非输入区直接按 <kbd>?</kbd> 键即可随时调出全套快捷键速查表。</figcaption>
+        </figure>
       </section>
 
       <!-- =====================================================================
-           第 9 章：示例教学（6 大场景 · 25 步全截图跟练）
+           第 9 章：示例教学（7 大场景 · 31 步全截图跟练）
            ===================================================================== -->
       <section id="sec-tutorials" class="chapter">
-        <h2><span class="sec-no">09</span> 示例教学（6 大场景 · 每步实景截图）</h2>
+        <h2><span class="sec-no">09</span> 示例教学（7 大场景 · 每步实景截图）</h2>
         <p>
-          光看概念记不住，这一章直接带你走完 6 个现场最常碰到的真实操作场景，总共 25 个步骤，<strong>每一步都配了对应动作的真实运行截图</strong>。跟着图里标的位置点，十分钟就能把 RTDB 摸透。
+          光看概念记不住，这一章直接带你走完 7 个现场最常碰到的真实操作场景，总共 31 个步骤，<strong>每一步都配了对应动作的真实运行截图</strong>。跟着图里标的位置点，十分钟就能把 RTDB（含内置 AI 助手工作台）全部摸透。
         </p>
 
         <!-- 示例教学 1 -->
@@ -1450,6 +1520,69 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
             </figure>
           </div>
         </div>
+
+        <!-- 示例教学 7 -->
+        <div id="tut-7" class="tutorial-box">
+          <div class="tutorial-head">
+            <span class="tutorial-tag">示例 7</span>
+            <h3>AI 助手工作台全流程：配置、分屏诊断、审批、排队与插入修正</h3>
+          </div>
+          <p class="tutorial-goal"><strong>学习目标：</strong>掌握内置 DeepSeek + Agent Harness 工作台的配置测试、宽屏分屏直览、写操作人工审批、多指令排队与运行中实时插入修正，以及历史指令检索与删除。</p>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 1</span> 打开 AI 助手工作台并完成 DeepSeek 配置与连通测试</div>
+            <p>点顶栏 <strong>「AI 助手」</strong>（或按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>）打开可拖拽调大小的浮动工作台，点右上角齿轮展开配置抽屉，填入 DeepSeek API Key 与 Base URL，点击 <strong>「测试连通」</strong> 出现绿色延迟回执后保存即可。</p>
+            <figure class="shot">
+              <img src="{{IMG:18_ai_config_drawer.jpg}}" alt="示例7步骤1：AI 助手配置与连通测试">
+              <figcaption>图 9-26（示例 7 · 步骤 1）配置抽屉掩码保护 API Key，一键测试连通返回 <code>12 ms</code>，底栏同时显示 <code>Harness · 25 Tools · 0/64</code> 并发配额。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 2</span> 发起诊断指令，查看结构化结果与独立结果页</div>
+            <p>收起配置抽屉，输入业务问题（如分析主变负荷与油温分布并生成排查 SQL）按 <kbd>Enter</kbd> 发送。模型自动调用只读工具核查当前表数据后，在「结果」页呈现带表格与可执行 SQL 代码块的完整诊断报告，并同步归档至左侧历史指令栏。</p>
+            <figure class="shot">
+              <img src="{{IMG:17_ai_workbench_overview.jpg}}" alt="示例7步骤2：AI 工作台诊断结果与主题同步">
+              <figcaption>图 9-27（示例 7 · 步骤 2）浮动工作台配色严格跟随主界面主题，顶部展示当前表上下文与独立客户端标识，结果页可直接点击「填入 SQL 栏 / 立即执行」。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 3</span> 拖拽放大窗口并切换「分屏」同时对照过程与结果</div>
+            <p>拖动窗口四边或右下角缩放手柄拉宽窗口，点击顶部 <strong>「分屏」</strong> 页签（<kbd>Alt</kbd>+<kbd>S</kbd>），左侧展示推理过程、工具时间线与 SQL 联动按钮，右侧呈现独立结果直览页（支持上一份/下一份切换、复制、打印与下载）。</p>
+            <figure class="shot">
+              <img src="{{IMG:21_ai_result_split_view.jpg}}" alt="示例7步骤3：AI 工作台宽屏分屏视图">
+              <figcaption>图 9-28（示例 7 · 步骤 3）宽屏分屏模式下左右比例可自由拖拽，方便边审阅模型工具调用轨迹边阅读/导出结构化结果。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 4</span> 在「读写受控」模式下审核并批准高危写操作</div>
+            <p>向 AI 下达改数指令（如调高 2 号主变告警阈值至 <code>92.5℃</code>），Agent Harness 自动拦截写操作并弹出红色 <strong>「高危写操作审批」</strong> 卡片，完整列出目标库表与参数 JSON；核对无误点 <strong>「批准执行」</strong>，写库成功后主界面表格自动刷新。</p>
+            <figure class="shot">
+              <img src="{{IMG:20_ai_approval_card.jpg}}" alt="示例7步骤4：AI 高危写操作人工审批卡片">
+              <figcaption>图 9-29（示例 7 · 步骤 4）所有高危写入强制人工把关，可填写拒绝原因驳回或批准执行，全程记入持久化审计日志。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 5</span> 运行中连续排队多条指令，并实时「插入当前」补充修正</div>
+            <p>当巡检任务正在执行时，底栏发送按钮自动变为 <strong>「排队」</strong>，可连续提交多条后续指令进入「等候序列」托盘（支持上移/下移、拖拽调序、撤回编辑、删除）；点击某条指令的 <strong>「↳ 插入当前」</strong>，即刻作为 <code>附带补充 / 修正</code> 注入当前正在执行的 Harness 进程。</p>
+            <figure class="shot">
+              <img src="{{IMG:19_ai_queue_and_steer.jpg}}" alt="示例7步骤5：指令排队与运行中实时插入修正">
+              <figcaption>图 9-30（示例 7 · 步骤 5）上方日志实时标注 <code>已注入执行</code> 的补充修正指令，下方等候序列清晰排列待执行队列，主界面右侧同步可见上一步已批准生效的新数据。</figcaption>
+            </figure>
+          </div>
+
+          <div class="step-card">
+            <div class="step-title"><span class="step-badge">步骤 6</span> 在左侧历史栏关键词检索高亮，并通过右键菜单安全管理</div>
+            <p>在左侧历史指令栏输入关键词（如 <code>主变</code>）即可实时过滤并高亮匹配文字，亦支持按时间与状态组合筛选；在任意历史条目上点右键可选择「填入编辑重发」「删除该条历史」或「清空全部历史」（删除均触发二次确认防误删）。</p>
+            <figure class="shot">
+              <img src="{{IMG:22_ai_history_manage.jpg}}" alt="示例7步骤6：历史指令关键词高亮检索与右键管理">
+              <figcaption>图 9-31（示例 7 · 步骤 6）历史指令存于本地 IndexedDB，支持毫秒级关键词高亮检索、右键快速重发与防误删确认管理。</figcaption>
+            </figure>
+          </div>
+        </div>
       </section>
 
       <!-- =====================================================================
@@ -1532,6 +1665,11 @@ with users.transaction() as batch:             # 多个更新打包进 1 个 WAL
           </table>
         </div>
 
+        <figure class="shot">
+          <img src="{{IMG:16_mcp_discovery.jpg}}" alt="MCP Streamable HTTP 服务端发现与 25 项工具清单实景">
+          <figcaption><strong>图 10-1 MCP Streamable HTTP 服务端发现与工具目录实景：</strong><code>GET /mcp</code> 实时返回协议版本、<code>25</code> 项工具总数及 <code>5</code> 项 <code>high_risk_tools</code> 清单，<code>tools/list</code> 按只读、常规写入与破坏性高危分级标注权限。</figcaption>
+        </figure>
+
         <h3>10.4 内置 AI 助手工作台弹窗（DeepSeek + Agent Harness）</h3>
         <p>
           Web 管理终端顶栏内置<strong>「AI 助手」</strong>入口（快捷键 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>），点击后弹出默认 <code>880×640</code> 的非阻塞工程工作台窗口：支持标题栏拖拽、四边与右下角自由调节大小、一键最大化/还原及位置记忆，100% 跟随主画面 14 套深浅/科幻主题（含结果页内嵌 HTML 预览 <code>iframe</code> 实时换肤）与中/英/俄三语。
@@ -1544,6 +1682,36 @@ with users.transaction() as batch:             # 多个更新打包进 1 个 WAL
           <li><strong>三级安全护栏与 50+ 人并发隔离：</strong>支持 <code>只读巡检</code> / <code>读写受控</code> / <code>自动普通写</code>，高危写操作始终强制弹出审批卡人工确认；后端基于 <code>X-AI-Client-Id</code> 实现多租户会话、运行态、审批与插入指令严格隔离（跨端越权返 <code>403</code>），支持 <strong>64 路全局并行</strong>与 <strong>512 会话池</strong>（轻松满足 50+ 人同时独立使用不冲突）。</li>
           <li><strong>与主界面双向联动：</strong>内置「当前表体检 / 异常值筛查 / SQL 诊断 / 全库巡检 / 变更复盘」快捷芯片；日志页与结果页中的 <code>SQL</code> 代码块均自带「填入 SQL 栏 / 立即执行 / 复制」按钮；经审批完成写入、建表或结构迁移后，主界面自动刷新表列表与结果表格。</li>
         </ul>
+
+        <figure class="shot">
+          <img src="{{IMG:17_ai_workbench_overview.jpg}}" alt="AI 助手工作台全景与主题同步实景">
+          <figcaption><strong>图 10-2 AI 助手工作台全景与主题跟随：</strong>可调大小工程浮动窗完整呈现左侧历史栏、顶部上下文与独立客户端 ID、独立「结果」直览页及 SQL 联动执行按钮，视觉风格严格同步主画面。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:18_ai_config_drawer.jpg}}" alt="AI 助手 DeepSeek 配置抽屉与连通测试">
+          <figcaption><strong>图 10-3 DeepSeek 配置抽屉与连通性验证：</strong>支持掩码保存 API Key、自定义 Base URL、最大步数与温度系数，点击「测试连通」即刻返回延迟诊断。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:19_ai_queue_and_steer.jpg}}" alt="AI 指令排队与运行中实时插入修正">
+          <figcaption><strong>图 10-4 指令排队（等候序列）与运行中「插入当前」：</strong>任务执行期间新增指令自动排队并支持上/下调序、撤回、删除；点击「↳ 插入当前」可实时注入正在推理的 Harness 并标注 <code>已注入执行</code>。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:20_ai_approval_card.jpg}}" alt="AI 高危写操作人工审批卡片">
+          <figcaption><strong>图 10-5 写操作与高危操作 HITL 人工审批卡：</strong>展示待执行工具名、目标库表与完整参数 JSON，支持填原因拒绝或点击「批准执行」，批准后自动刷新主界面数据。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:21_ai_result_split_view.jpg}}" alt="AI 工作台宽屏分屏视图与结果工具栏">
+          <figcaption><strong>图 10-6 独立「结果」直览页与宽屏「分屏」模式：</strong>左栏查看过程日志与 SQL 快捷执行按钮，右栏独立浏览、翻页、复制、打印或下载最终分析结果。</figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="{{IMG:22_ai_history_manage.jpg}}" alt="AI 历史指令关键词高亮检索与右键删除菜单">
+          <figcaption><strong>图 10-7 历史指令检索高亮与安全删除菜单：</strong>支持关键词高亮筛选、时间/状态过滤以及右键菜单「填入编辑重发 / 删除该条历史 / 清空全部历史」（删除均带二次确认）。</figcaption>
+        </figure>
       </section>
 
       <!-- =====================================================================
@@ -1626,7 +1794,7 @@ with users.transaction() as batch:             # 多个更新打包进 1 个 WAL
 
         <div class="doc-footer">
           <span>RTDB 实时数据库与 Web 管理终端 · 软件说明书</span>
-          <span>内置 34 张真实运行截图（含 6 大示例教学 25 步全图解）· 支持离线 HTML 与 A4 矢量 PDF 下载</span>
+          <span>内置 49 张独立实景截图 / 55 处全操作图解（含 7 大示例教学 31 步）· 支持离线 HTML 与 A4 矢量 PDF 下载</span>
         </div>
       </section>
     </main>
