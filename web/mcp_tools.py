@@ -461,6 +461,7 @@ class RTDBMCPToolset:
                 "database": _DB_PROP,
                 "keyword": {"type": "string", "description": "按英文或中文表名包含过滤（可选）。"},
                 "nonempty_only": {"type": "boolean", "description": "设为 true 时仅返回有记录的非空表。"},
+                "include_row_counts": {"type": "boolean", "description": "是否统计各表行数（默认 true；大库自动走 O(1) 快速估算；设为 false 可极致加速仅返回结构摘要）。"},
             },
             required=["database"],
             read_only=True,
@@ -823,6 +824,8 @@ class RTDBMCPToolset:
         with self._use_context(ws) as (_ctx, manager, _mgmt):
             try:
                 res = manager.create_database_file(payload)
+                if hasattr(self.workspaces, "invalidate_listing"):
+                    self.workspaces.invalidate_listing()
                 self._audit(manager, category="structure", operation="新建数据库", status="success",
                             table=None, duration_ms=(time.perf_counter() - started) * 1000,
                             tool_name="rtdb_create_database", result=res)
@@ -844,8 +847,12 @@ class RTDBMCPToolset:
         db = _require_str(args, "database")
         keyword = _optional_str(args, "keyword").lower()
         nonempty = bool(args.get("nonempty_only"))
+        include_row_counts = True if args.get("include_row_counts") is None else bool(args.get("include_row_counts"))
+        # 当请求 nonempty_only=true 时必须读取行数
+        if nonempty:
+            include_row_counts = True
         with self._use_context(ws, db) as (_ctx, manager, _mgmt):
-            data = manager.tables()
+            data = manager.tables(include_row_counts=include_row_counts)
             tables = list(data.get("tables", []))
             if keyword:
                 tables = [
@@ -861,7 +868,7 @@ class RTDBMCPToolset:
                 defn = t.get("definition") or {}
                 cols = defn.get("columns") or []
                 pks = [c.get("eng_name") for c in cols if c.get("primary_key")]
-                summary.append({
+                entry = {
                     "name": t.get("name"),
                     "chn_name": (defn.get("head") or {}).get("chn_name", ""),
                     "row_count": t.get("row_count"),
@@ -869,7 +876,10 @@ class RTDBMCPToolset:
                     "primary_keys": pks,
                     "read_only": bool(t.get("read_only")),
                     "error": t.get("error"),
-                })
+                }
+                if t.get("row_count_approximate"):
+                    entry["row_count_approximate"] = True
+                summary.append(entry)
             return {"database": db, "total": len(summary), "tables": summary}
 
     def _t_get_schema(self, _self, args: dict[str, Any]) -> dict[str, Any]:
@@ -879,8 +889,8 @@ class RTDBMCPToolset:
         with self._use_context(ws, db) as (_ctx, manager, _mgmt):
             with manager.session(table_name) as table, table._read_transaction() as conn:
                 definition = table.definition.to_mapping()
-                row_count = manager._row_count(table, conn)
-            return {
+                row_count, row_count_approx = manager._fast_row_count(table, conn)
+            res = {
                 "database": db,
                 "table": table_name,
                 "schema_version": fingerprint(definition),
@@ -888,6 +898,9 @@ class RTDBMCPToolset:
                 "read_only": bool(getattr(table, "read_only", False)),
                 "definition": definition,
             }
+            if row_count_approx:
+                res["row_count_approximate"] = True
+            return res
 
     def _t_create_table(self, _self, args: dict[str, Any]) -> dict[str, Any]:
         ws = _optional_str(args, "workspace")
@@ -979,7 +992,7 @@ class RTDBMCPToolset:
             "offset": offset,
         }
         with self._use_context(ws, db) as (_ctx, _manager, mgmt):
-            return mgmt.rows(table_name, query)
+            return mgmt.rows(table_name, query, fast_count=True)
 
     def _t_execute_sql(self, _self, args: dict[str, Any]) -> dict[str, Any]:
         ws = _optional_str(args, "workspace")
@@ -988,7 +1001,7 @@ class RTDBMCPToolset:
         sql_text = _require_str(args, "sql")
         limit = _optional_int(args, "limit", 100, minimum=1, maximum=500)
         offset = _optional_int(args, "offset", 0, minimum=0)
-        payload: dict[str, Any] = {"sql": sql_text, "limit": limit, "offset": offset}
+        payload: dict[str, Any] = {"sql": sql_text, "limit": limit, "offset": offset, "fast_count": True}
         if args.get("confirm"):
             payload["confirm"] = str(args["confirm"])
         if args.get("_force_readonly") or self.readonly:

@@ -52,6 +52,13 @@ class WorkspaceCatalog:
         self.lock = threading.RLock()
         self._storage_cache = {}
         self._storage_cache_ttl = 2.0
+        self._listing_cache = None
+        self._listing_cache_ttl = 5.0
+
+    def invalidate_listing(self):
+        """主动失效工作区目录与数据库清单缓存（建目录、建库、删库或上传后调用）。"""
+        with self.lock:
+            self._listing_cache = None
 
     def _check_path(self, path):
         if not path.is_relative_to(self.root):
@@ -164,28 +171,76 @@ class WorkspaceCatalog:
             if error.errno in (errno.EINVAL, errno.ENAMETOOLONG) or getattr(error, 'winerror', None) == 206:
                 raise APIError(400, '目录名称或路径无效') from error
             raise
+        self.invalidate_listing()
         return {'path': target.relative_to(self.root).as_posix()}
 
-    def listing(self):
+    def _scan_listing(self):
+        """使用 os.scandir 递归扫描工作区目录树及数据库文件，减少 Windows NTFS lstat 开销。"""
         directories = []
         if self.strict_root:
             self._check_path(self.root)
-        if self.root.is_dir():
-            for base, children, files in os.walk(self.root, followlinks=False):
-                folder = Path(base)
-                children[:] = sorted(name for name in children
-                    if not name.startswith('.') and name.lower() not in _UNLISTED_DIRECTORIES
-                    and _ordinary(folder / name))
-                names = sorted(
-                    name for name in files
-                    if name.lower().endswith(('.db', '.sqlite', '.sqlite3'))
-                    and _ordinary(folder / name)
-                    and is_listed_database(folder / name)
-                )
-                directories.append({'path': folder.relative_to(self.root).as_posix(),
-                                    'files': names, 'database_count': len(names)})
-        return {'workspace_root': str(self.root), 'directories': directories,
-                'default_data_dir': str(self.default.sqlite_manager.data_dir)}
+        if not self.root.is_dir():
+            return directories
+
+        def _walk(folder: Path):
+            subdirs = []
+            db_names = []
+            try:
+                it = os.scandir(folder)
+            except OSError:
+                return
+            with it:
+                for entry in it:
+                    name = entry.name
+                    low = name.lower()
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if _is_link(info):
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        if not name.startswith('.') and low not in _UNLISTED_DIRECTORIES:
+                            subdirs.append(name)
+                    elif stat.S_ISREG(info.st_mode):
+                        if low.endswith(('.db', '.sqlite', '.sqlite3')) and is_listed_database(Path(entry.path)):
+                            db_names.append(name)
+            db_names.sort()
+            directories.append({
+                'path': folder.relative_to(self.root).as_posix(),
+                'files': db_names,
+                'database_count': len(db_names),
+            })
+            for sub in sorted(subdirs):
+                _walk(folder / sub)
+
+        _walk(self.root)
+        return directories
+
+    def listing(self, *, refresh=False):
+        now = time.monotonic()
+        if not refresh:
+            with self.lock:
+                cached = self._listing_cache
+                if cached is not None and (now - cached[0]) < self._listing_cache_ttl:
+                    return {
+                        'workspace_root': cached[1]['workspace_root'],
+                        'directories': [dict(item, files=list(item['files'])) for item in cached[1]['directories']],
+                        'default_data_dir': str(self.default.sqlite_manager.data_dir),
+                    }
+        directories = self._scan_listing()
+        result = {
+            'workspace_root': str(self.root),
+            'directories': directories,
+            'default_data_dir': str(self.default.sqlite_manager.data_dir),
+        }
+        with self.lock:
+            self._listing_cache = (time.monotonic(), result)
+        return {
+            'workspace_root': result['workspace_root'],
+            'directories': [dict(item, files=list(item['files'])) for item in directories],
+            'default_data_dir': result['default_data_dir'],
+        }
 
     @staticmethod
     def _is_context_idle(context):

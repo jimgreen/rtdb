@@ -324,6 +324,89 @@ class RTDBMCPServerTests(unittest.TestCase):
             finally:
                 close_all()
 
+    def test_fast_listing_cache_and_large_native_table_fast_count(self) -> None:
+        import sqlite3
+        from unittest import mock
+        from core.sqlite_schema import write_embedded_definition
+        from core.table_schema import TableDefinition
+        from web import sqlite_service, management
+
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-fast-") as tmp:
+            root = Path(tmp)
+            # 1. 创建一个原生 SQLite 数据库用于测试单连接列举与大表 O(1) 快速估算
+            native_db = root / "big_native.db"
+            tdef = TableDefinition.from_mapping(
+                {
+                    "head": {"chn_name": "负荷表", "eng_name": "loads"},
+                    "columns": [
+                        {"chn_name": "编号", "eng_name": "id", "primary_key": True, "data_type": "int", "disp_type": "整数", "disp_menu": ""},
+                        {"chn_name": "负荷", "eng_name": "mw", "primary_key": False, "data_type": "double", "disp_type": "浮点数", "disp_menu": ""},
+                    ],
+                },
+                native_db,
+            )
+            conn = sqlite3.connect(native_db)
+            try:
+                conn.execute('CREATE TABLE "loads" (id INTEGER PRIMARY KEY, mw REAL)')
+                conn.executemany('INSERT INTO "loads" VALUES (?, ?)', [(i, float(i) * 1.5) for i in range(1, 26)])
+                write_embedded_definition(conn, tdef, "big_native", "原生大库示范")
+                conn.execute("ALTER TABLE rtdb_schema_database ADD COLUMN storage_format TEXT NOT NULL DEFAULT 'rtdb'")
+                conn.execute("UPDATE rtdb_schema_database SET storage_format='native'")
+                conn.commit()
+            finally:
+                conn.close()
+
+            mcp, close_all = create_standalone_mcp_server(workspace_dir=root, readonly=False)
+            try:
+                # 2. 验证工作区目录列表缓存命中 + 创建新目录/库后主动失效立即可见
+                ws1 = json.loads(mcp.toolset.call_tool("rtdb_list_workspaces", {})["content"][0]["text"])
+                paths1 = {d["path"] for d in ws1["directories"]}
+                self.assertIn(".", paths1)
+
+                r_dir = mcp.toolset.call_tool("rtdb_create_directory", {"workspace": ".", "name": "sub_station"})
+                self.assertFalse(r_dir["isError"], r_dir)
+                ws2 = json.loads(mcp.toolset.call_tool("rtdb_list_workspaces", {})["content"][0]["text"])
+                paths2 = {d["path"] for d in ws2["directories"]}
+                self.assertIn("sub_station", paths2)
+
+                # 3. 验证 include_row_counts=False 跳过行数统计
+                res_no_cnt = json.loads(mcp.toolset.call_tool("rtdb_list_tables", {
+                    "database": "big_native.db", "include_row_counts": False,
+                })["content"][0]["text"])
+                self.assertEqual(res_no_cnt["total"], 1)
+                self.assertIsNone(res_no_cnt["tables"][0]["row_count"])
+
+                # 4. 模拟超大原生库（将快速计数阈值设为 1 字节）：验证 list_tables / get_schema / query_rows / execute_sql 均走快速估算路径
+                with mock.patch.object(sqlite_service, "FAST_COUNT_FILE_BYTES", 1), \
+                     mock.patch.object(management, "FAST_COUNT_FILE_BYTES", 1):
+                    res_tbls = json.loads(mcp.toolset.call_tool("rtdb_list_tables", {
+                        "database": "big_native.db",
+                    })["content"][0]["text"])
+                    self.assertEqual(res_tbls["tables"][0]["row_count"], 25)
+                    self.assertTrue(res_tbls["tables"][0].get("row_count_approximate"))
+
+                    res_schema = json.loads(mcp.toolset.call_tool("rtdb_get_schema", {
+                        "database": "big_native.db", "table": "loads",
+                    })["content"][0]["text"])
+                    self.assertEqual(res_schema["row_count"], 25)
+                    self.assertTrue(res_schema.get("row_count_approximate"))
+
+                    res_rows = json.loads(mcp.toolset.call_tool("rtdb_query_rows", {
+                        "database": "big_native.db", "table": "loads", "where": "mw > 10", "limit": 5,
+                    })["content"][0]["text"])
+                    self.assertEqual(len(res_rows["records"]), 5)
+                    self.assertEqual(res_rows["table_total"], 25)
+
+                    res_sql = json.loads(mcp.toolset.call_tool("rtdb_execute_sql", {
+                        "database": "big_native.db", "table": "loads",
+                        "sql": 'SELECT id, mw FROM "loads" WHERE id >= 10 ORDER BY id ASC',
+                        "limit": 5,
+                    })["content"][0]["text"])
+                    self.assertEqual(len(res_sql["rows"]), 5)
+                    self.assertEqual(res_sql["rows"][0]["id"], 10)
+            finally:
+                close_all()
+
 
 if __name__ == "__main__":
     unittest.main()

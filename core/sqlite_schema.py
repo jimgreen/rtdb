@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 from dataclasses import replace
 from pathlib import Path
 from contextlib import closing
@@ -21,6 +22,27 @@ EMBEDDED_DATABASE_TABLE = 'rtdb_schema_database'
 EMBEDDED_TABLES_TABLE = 'rtdb_schema_tables'
 EMBEDDED_COLUMNS_TABLE = 'rtdb_schema_columns'
 EMBEDDED_TABLES = (EMBEDDED_DATABASE_TABLE, EMBEDDED_TABLES_TABLE, EMBEDDED_COLUMNS_TABLE)
+
+# 基于 (路径, 主文件 mtime_ns/size, -wal mtime_ns/size) 的轻量元数据缓存，避免高频重复开库与反序列化 JSON
+_SCHEMA_META_LOCK = threading.Lock()
+_EMBEDDED_DB_CACHE: dict[tuple, DatabaseDefinition | None] = {}
+_NATIVE_DB_CACHE: dict[tuple, bool] = {}
+_SCHEMA_META_CACHE_MAX = 512
+
+
+def _sqlite_file_stamp(path: Path) -> tuple[int, int, int, int] | None:
+    """读取主库文件及其 -wal 伴生文件的 (mtime_ns, size) 指纹，确保 WAL 写入后即时感知变更。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    wal = Path(str(path) + '-wal')
+    try:
+        wst = wal.stat()
+        wal_sig = (wst.st_mtime_ns, wst.st_size)
+    except OSError:
+        wal_sig = (0, 0)
+    return (st.st_mtime_ns, st.st_size, wal_sig[0], wal_sig[1])
 
 
 def _quote(value):
@@ -242,14 +264,28 @@ def native_database(path: str | Path) -> bool:
     path = Path(path).resolve()
     if not path.is_file():
         return False
+    stamp = _sqlite_file_stamp(path)
+    cache_key = (str(path), stamp) if stamp is not None else None
+    if cache_key is not None:
+        with _SCHEMA_META_LOCK:
+            cached = _NATIVE_DB_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
     try:
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
-            return embedded_storage_format(connection) == 'native'
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5.0)) as connection:
+            result = embedded_storage_format(connection) == 'native'
     except sqlite3.Error as error:
         # Legacy recovery paths can still inspect malformed SQLite files.
         if getattr(error, 'sqlite_errorcode', 0) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
-            return False
-        raise
+            result = False
+        else:
+            raise
+    if cache_key is not None:
+        with _SCHEMA_META_LOCK:
+            if len(_NATIVE_DB_CACHE) >= _SCHEMA_META_CACHE_MAX:
+                _NATIVE_DB_CACHE.clear()
+            _NATIVE_DB_CACHE[cache_key] = result
+    return result
 
 
 DB_SUFFIX = '.db'
@@ -311,23 +347,37 @@ def load_embedded_database(path: str | Path, *, ignore_unavailable: bool = False
     path = Path(path).expanduser().resolve()
     if not path.is_file():
         return None
+    stamp = _sqlite_file_stamp(path)
+    cache_key = (str(path), stamp) if stamp is not None else None
+    if cache_key is not None:
+        with _SCHEMA_META_LOCK:
+            if cache_key in _EMBEDDED_DB_CACHE:
+                return _EMBEDDED_DB_CACHE[cache_key]
     try:
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5.0)) as connection:
             connection.execute('BEGIN')
             if not legacy_sqlite_filename(path.name) and embedded_storage_format(connection) != 'native':
-                return None
-            return _read_embedded_database(connection, path)
+                result = None
+            else:
+                result = _read_embedded_database(connection, path)
     except sqlite3.Error as error:
         code = getattr(error, 'sqlite_errorcode', 0) & 0xff
         if not legacy_sqlite_filename(path.name) and code in (
             sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT,
         ):
-            return None
-        if ignore_unavailable and not legacy_sqlite_filename(path.name) and code in (
+            result = None
+        elif ignore_unavailable and not legacy_sqlite_filename(path.name) and code in (
             sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM,
         ):
             return None
-        raise SchemaError(f'cannot read embedded schema {path}: {error}') from error
+        else:
+            raise SchemaError(f'cannot read embedded schema {path}: {error}') from error
+    if cache_key is not None:
+        with _SCHEMA_META_LOCK:
+            if len(_EMBEDDED_DB_CACHE) >= _SCHEMA_META_CACHE_MAX:
+                _EMBEDDED_DB_CACHE.clear()
+            _EMBEDDED_DB_CACHE[cache_key] = result
+    return result
 
 
 def iter_embedded_databases(directory: str | Path, database_file=None):

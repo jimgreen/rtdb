@@ -90,7 +90,7 @@ def atomic_text(path, text):
 def _sqlite_fingerprint(path):
     if not path.exists():
         return None
-    with closing(sqlite3.connect(path)) as connection:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as connection:
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='metadata'").fetchone():
             return None
         found = connection.execute('SELECT fingerprint FROM metadata WHERE version=1').fetchone()
@@ -105,7 +105,7 @@ def _sqlite_table_fingerprint(path, table_name=None):
         return None
     metadata = 'rtdb_metadata_' + table_name
     quote = lambda value: '"' + value.replace('"', '""') + '"'
-    with closing(sqlite3.connect(path)) as connection:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as connection:
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (metadata,)).fetchone():
             return None
         found = connection.execute(f'SELECT fingerprint FROM {quote(metadata)} WHERE version=1').fetchone()
@@ -209,12 +209,72 @@ def is_native_database(path):
     return sqlite_filename(path.name) and native_database(path)
 
 
+# 原生 SQLite 表快速计数阈值：主库体积 >= 32 MiB 或单表 COUNT(*) 超过 150ms 时自动回退 O(1) 估算
+FAST_COUNT_FILE_BYTES = 32 * 1024 * 1024
+FAST_COUNT_TIMEOUT_S = 0.15
+
+
+def _load_sqlite_stat1_estimates(connection):
+    """读取 sqlite_stat1 中的近似行数映射（表存在时 O(1) 返回，否则返回空字典）。"""
+    try:
+        has_stat = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'"
+        ).fetchone()
+        if not has_stat:
+            return {}
+        estimates = {}
+        for tbl, stat_text in connection.execute("SELECT tbl, stat FROM sqlite_stat1"):
+            if not tbl or tbl in estimates or not stat_text:
+                continue
+            head = str(stat_text).split(None, 1)[0]
+            try:
+                estimates[tbl] = int(head)
+            except ValueError:
+                pass
+        return estimates
+    except sqlite3.Error:
+        return {}
+
+
+def _fast_native_table_count(connection, table_name, file_bytes, *, stat1_map=None, timeout_s=FAST_COUNT_TIMEOUT_S):
+    """对原生 SQLite 表执行毫秒级行数获取：小库限时精确 COUNT(*)，大库或超时自动回退 O(1) 估算。
+
+    返回 (row_count, is_approximate)。
+    """
+    quoted = _sql_quote_name(table_name)
+    if file_bytes < FAST_COUNT_FILE_BYTES:
+        deadline = time.perf_counter() + float(timeout_s)
+        connection.set_progress_handler(lambda: 1 if time.perf_counter() > deadline else 0, 5000)
+        try:
+            row = connection.execute(f'SELECT COUNT(*) FROM main.{quoted}').fetchone()
+            return (int(row[0]) if row else 0), False
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            connection.set_progress_handler(None, 0)
+    # 大库或限时 COUNT(*) 超时：优先查 sqlite_stat1，其次 O(1) 读 MAX(rowid)
+    if stat1_map and table_name in stat1_map:
+        return stat1_map[table_name], True
+    try:
+        row = connection.execute(f'SELECT COALESCE(MAX(rowid), 0) FROM main.{quoted}').fetchone()
+        return (int(row[0]) if row else 0), True
+    except sqlite3.OperationalError:
+        # WITHOUT ROWID 表无 rowid 列，返回 None 避免全表扫盘卡死
+        return None, True
+
+
 def is_listed_database(path, schema_dir=None):
     if not path.is_file():
         return False
     try:
         st = path.stat()
-        cache_key = (str(path), str(schema_dir) if schema_dir is not None else '', st.st_mtime_ns, st.st_size)
+        wal = Path(str(path) + '-wal')
+        try:
+            wst = wal.stat()
+            wal_sig = (wst.st_mtime_ns, wst.st_size)
+        except OSError:
+            wal_sig = (0, 0)
+        cache_key = (str(path), str(schema_dir) if schema_dir is not None else '', st.st_mtime_ns, st.st_size, wal_sig)
     except OSError:
         return False
     with _LISTED_DB_CACHE_LOCK:
@@ -605,9 +665,14 @@ class SQLiteManager:
         if path is not None and is_native_database(path):
             raise APIError(403, '此操作不能覆盖或重建原生 SQLite 数据库')
 
-    def _database(self, database_file=None):
-        return SQLiteDatabase(self.data_dir, schema_directory=self.schema_dir,
-                              database_file=database_file or self.database_file, native_writable=not self.read_only)
+    def _database(self, database_file=None, *, connect_readonly=False):
+        return SQLiteDatabase(
+            self.data_dir,
+            schema_directory=self.schema_dir,
+            database_file=database_file or self.database_file,
+            native_writable=not self.read_only,
+            connect_readonly=connect_readonly,
+        )
 
     def _registry(self):
         return SchemaRegistry(self.schema_dir,
@@ -802,7 +867,7 @@ class SQLiteManager:
         with self.read_scope():
             if writable:
                 self.require_writable()
-            with self._database() as db:
+            with self._database(connect_readonly=not writable) as db:
                 if name is None:
                     yield db
                 else:
@@ -1401,13 +1466,80 @@ class SQLiteManager:
                               http_status=http_status, method=method, path=path, table=table,
                               duration_ms=duration_ms, result=result, error=failure, database=self.database_file)
 
-    def tables(self):
+    def _tables_fast_embedded(self, db_path, document, *, include_row_counts=True):
+        """单只读连接极速列举带嵌入式定义的数据库全部表摘要，杜绝多表重复建连与 GB 级大表全表 COUNT(*)。"""
+        try:
+            db_size = db_path.stat().st_size
+        except OSError:
+            return None
+        is_native = document.storage_format == 'native'
+        is_grouped = bool(document.is_grouped)
+        result = []
+        with closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
+            conn.execute('BEGIN')
+            existing = {
+                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            stat1_map = _load_sqlite_stat1_estimates(conn) if (is_native and include_row_counts) else {}
+            for definition in sorted(document.tables, key=lambda d: d.eng_name.lower()):
+                name = definition.eng_name
+                mapping = definition.to_mapping()
+                sv = fingerprint(mapping)
+                item = dict(
+                    name=name,
+                    definition=mapping,
+                    schema_version=sv,
+                    database_file=db_path.name,
+                    database_name=db_path.stem,
+                    orphan=False,
+                    selectable=True,
+                    bytes=db_size,
+                    read_only=self.read_only,
+                    storage_format='native' if is_native else 'rtdb',
+                    error=None,
+                    row_count=None,
+                    row_count_approximate=False,
+                )
+                if is_native:
+                    if name not in existing:
+                        item.update(row_count=None, bytes=0, error=f'SQLite native table {name!r} does not exist')
+                    elif include_row_counts:
+                        cnt, approx = _fast_native_table_count(conn, name, db_size, stat1_map=stat1_map)
+                        item.update(row_count=cnt, row_count_approximate=approx)
+                else:
+                    meta_name = f'rtdb_metadata_{name}' if is_grouped else (
+                        'metadata' if 'metadata' in existing else f'rtdb_metadata_{name}'
+                    )
+                    if meta_name not in existing:
+                        # 物理表尚未首次建表，回退到标准 session 路径以确保惰性初始化行为一致
+                        return None
+                    try:
+                        row = conn.execute(
+                            f'SELECT fingerprint, row_count FROM {_sql_quote_name(meta_name)} WHERE version=1'
+                        ).fetchone()
+                    except sqlite3.Error as exc:
+                        item.update(row_count=None, bytes=0, error=str(exc))
+                        result.append(item)
+                        continue
+                    if row is None:
+                        return None
+                    stored_fp, row_count = row[0], row[1]
+                    from core.sqlite_schema import definition_fingerprint
+                    if stored_fp != definition_fingerprint(definition):
+                        item.update(row_count=None, bytes=0, error=f'SQLite {name}: schema differs from stored definition')
+                    else:
+                        item.update(row_count=int(row_count), row_count_approximate=False)
+                result.append(item)
+        result.sort(key=lambda item: item['name'].lower())
+        return {'tables': result}
+
+    def tables(self, *, include_row_counts=True):
         if not self.database_file:
             result = []
             for database in self.databases()['databases']:
                 filename = database['filename']
                 if not database['error']:
-                    result.extend(self.for_database(filename).tables()['tables'])
+                    result.extend(self.for_database(filename).tables(include_row_counts=include_row_counts)['tables'])
                 else:
                     result.append(dict(name=Path(filename).stem, database_file=filename,
                         definition={'head': {'eng_name': Path(filename).stem}, 'columns': []},
@@ -1415,8 +1547,15 @@ class SQLiteManager:
             return {'tables': result}
         result = []
         known_database_files = set()
-        if self.database_file and load_embedded_database(self.data_dir / self.database_file) is not None:
+        db_path = self.data_dir / self.database_file
+        embedded_doc = load_embedded_database(db_path) if self.database_file else None
+        if embedded_doc is not None:
             known_database_files.add(self.database_file)
+            if db_path.is_file():
+                with self.read_scope():
+                    fast = self._tables_fast_embedded(db_path, embedded_doc, include_row_counts=include_row_counts)
+                if fast is not None:
+                    return fast
         with self.session() as db:
             embedded = db._embedded_tables()
             names = set(embedded)
@@ -1502,6 +1641,19 @@ class SQLiteManager:
             sql = f'SELECT row_count FROM {table._metadata_sql} WHERE version=1'
         return connection.execute(sql).fetchone()[0]
 
+    @staticmethod
+    def _fast_row_count(table, connection):
+        """毫秒级行数统计：RTDB 托管表精确 O(1)，原生大表自动回退 sqlite_stat1 / MAX(rowid) 避免全表扫盘。"""
+        if not table.native:
+            val = connection.execute(f'SELECT row_count FROM {table._metadata_sql} WHERE version=1').fetchone()[0]
+            return int(val), False
+        try:
+            file_bytes = table.path.stat().st_size
+        except OSError:
+            file_bytes = 0
+        stat1 = _load_sqlite_stat1_estimates(connection) if file_bytes >= FAST_COUNT_FILE_BYTES else None
+        return _fast_native_table_count(connection, table._data_name, file_bytes, stat1_map=stat1)
+
     @contextmanager
     def _reader(self, table, connection):
         # Only expose the logical table. No DDL, PRAGMA, ATTACH or metadata.
@@ -1534,7 +1686,7 @@ class SQLiteManager:
             if previous_limit is not None:
                 connection.setlimit(limit_id, previous_limit)
 
-    def _selection(self, table, connection, where='', order='', limit=100, offset=0):
+    def _selection(self, table, connection, where='', order='', limit=100, offset=0, *, fast_count=False):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= self.max_rows:
             raise APIError(400, '分页数量超出允许范围')
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
@@ -1547,13 +1699,31 @@ class SQLiteManager:
         if not order:
             order = ','.join(_sql_quote_name(key) for key in table.primary_keys)
         source = f'SELECT * FROM {view}{clause}'
-        # Both totals and page rows share the caller's snapshot. Counting must
-        # not sort the entire result; unfiltered counts use the trigger-maintained total.
-        total = None if where else self._row_count(table, connection)
+        is_large_native = False
+        if table.native:
+            try:
+                is_large_native = table.path.stat().st_size >= FAST_COUNT_FILE_BYTES
+            except OSError:
+                is_large_native = False
+        # 未加 WHERE 时复用元数据计数或大表快速估算；对 GB 级大表带 WHERE 时用 LIMIT+1 避免全表 COUNT(*) 卡死
+        if not where:
+            if fast_count or is_large_native:
+                total, _ = self._fast_row_count(table, connection)
+            else:
+                total = self._row_count(table, connection)
+        else:
+            total = None
+        skip_where_count = bool(where and is_large_native)
         with self._reader(table, connection):
-            if total is None:
+            if total is None and not skip_where_count:
                 total = connection.execute(f'SELECT COUNT(*) FROM ({source}\n)').fetchone()[0]
-            records = connection.execute(f'SELECT * FROM ({source} ORDER BY {order}\n) LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+            fetch_limit = (limit + 1) if skip_where_count else limit
+            records = connection.execute(f'SELECT * FROM ({source} ORDER BY {order}\n) LIMIT ? OFFSET ?', (fetch_limit, offset)).fetchall()
+        if skip_where_count:
+            has_more = len(records) > limit
+            if has_more:
+                records = records[:limit]
+            total = offset + len(records) + (1 if has_more else 0)
         return [table._decode(row) for row in records], total
 
     def rows(self, name, *, where='', order='', limit=100, offset=0):

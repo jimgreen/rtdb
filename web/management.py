@@ -16,7 +16,7 @@ from .audit import status_for_exception
 from .errors import APIError
 from .tasks import checkpoint, record_timing
 from . import write_receipts
-from .sqlite_service import fingerprint, browser_value, json_blob
+from .sqlite_service import FAST_COUNT_FILE_BYTES, fingerprint, browser_value, json_blob
 
 
 class SQLiteManagement:
@@ -30,7 +30,7 @@ class SQLiteManagement:
         except APIError:
             return False
 
-    def rows(self, name, query):
+    def rows(self, name, query, *, fast_count=False):
         started = time.perf_counter()
         try:
             limit = int(query.get('limit') or 100)
@@ -39,11 +39,20 @@ class SQLiteManagement:
             raise APIError(400, '分页参数必须为整数') from error
         if not 1 <= limit <= 500:
             raise APIError(400, '单页必须为 1–500 行')
+        where_clause = query.get('where', '')
         with self.manager.session(name) as table:
             with table._read_transaction() as connection:
-                rows, total = self.manager._selection(table, connection, query.get('where', ''),
-                    query.get('order', ''), limit, offset)
-                table_total = self.manager._row_count(table, connection)
+                rows, total = self.manager._selection(
+                    table, connection, where_clause, query.get('order', ''), limit, offset,
+                    fast_count=fast_count,
+                )
+                # 无 WHERE 过滤时直接复用 total，消除对原生表的第二次全表 COUNT(*)
+                if not (isinstance(where_clause, str) and where_clause.strip()):
+                    table_total = total
+                elif fast_count or (table.native and table.path.exists() and table.path.stat().st_size >= FAST_COUNT_FILE_BYTES):
+                    table_total, _ = self.manager._fast_row_count(table, connection)
+                else:
+                    table_total = self.manager._row_count(table, connection)
             records = [{'row': row, 'ref': {'key': [row[key] for key in table.primary_keys],
                                            'version': fingerprint(row)}} for row in rows]
         return dict(records=records, total=total, table_total=table_total, limit=limit, offset=offset,
@@ -127,7 +136,17 @@ class SQLiteManagement:
             source = f'({statement}\n)'
             query_started=time.perf_counter()
             with table._read_transaction() as connection:
-                table_total = self.manager._row_count(table, connection)
+                is_large_native = False
+                if table.native:
+                    try:
+                        is_large_native = table.path.stat().st_size >= FAST_COUNT_FILE_BYTES
+                    except OSError:
+                        is_large_native = False
+                use_fast_count = not exporting and (is_large_native or bool(payload.get('fast_count')))
+                if use_fast_count:
+                    table_total, _table_total_approx = self.manager._fast_row_count(table, connection)
+                else:
+                    table_total = self.manager._row_count(table, connection)
                 native_pk_notnull = True
                 if editable and table.native:
                     pk_notnull = {
@@ -144,7 +163,14 @@ class SQLiteManagement:
                         ordering = ' ORDER BY "' + order['column'].replace('"', '""') + '" ' + order['direction']
                     else:
                         ordering = ' ORDER BY ' + ','.join('"' + key.replace('"', '""') + '"' for key in table.primary_keys) if full_table else ''
-                    total = table_total if full_table else connection.execute(f'SELECT COUNT(*) FROM {source}').fetchone()[0]
+                    # GB 级原生表非全表查询：用 LIMIT+1 探测是否还有下一页，避免每次查 20 条前都全表 COUNT(*)
+                    skip_subquery_count = bool(not exporting and not full_table and is_large_native)
+                    if full_table:
+                        total = table_total
+                    elif skip_subquery_count:
+                        total = None
+                    else:
+                        total = connection.execute(f'SELECT COUNT(*) FROM {source}').fetchone()[0]
                     if exporting and total > self.manager.max_rows:
                         raise APIError(413, '导出结果超过 100,000 行，请增加 SQL 过滤条件')
                     can_seek = (
@@ -167,7 +193,13 @@ class SQLiteManagement:
                         if reverse:values.reverse()
                         page['used']=True
                     else:
-                        values = connection.execute(f'SELECT * FROM {source}{ordering} LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+                        fetch_limit = (limit + 1) if skip_subquery_count else limit
+                        values = connection.execute(f'SELECT * FROM {source}{ordering} LIMIT ? OFFSET ?', (fetch_limit, offset)).fetchall()
+                        if skip_subquery_count:
+                            has_more = len(values) > limit
+                            if has_more:
+                                values = values[:limit]
+                            total = offset + len(values) + (1 if has_more else 0)
             timings['query_ms']=(time.perf_counter()-query_started)*1000
             decode_started=time.perf_counter()
             # 对非全表查询中的重复列名分配唯一显示别名，防止字典键静默覆盖。

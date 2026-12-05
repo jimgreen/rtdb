@@ -548,7 +548,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
         if parts[:2] != ['api', 'manage']:
             return False
         if parts == ['api', 'manage', 'workspaces'] and method == 'GET':
-            self._send_json(200, self.server.workspaces.listing())
+            refresh = (query or {}).get('refresh', [''])[0] in ('1', 'true', 'yes')
+            self._send_json(200, self.server.workspaces.listing(refresh=refresh))
             return True
         if len(parts) >= 3 and parts[2] == 'efile-sessions':
             sessions = getattr(self.server, 'efile_sessions', None)
@@ -708,6 +709,10 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(202,{'task':result})
                 return True
             if result['status'] == 'done':
+                if method in ('POST', 'PUT', 'DELETE') and len(parts) >= 3 and parts[2] in (
+                    'database-files', 'databases', 'database-snapshots', 'database-uploads', 'storage-maintenance'
+                ):
+                    self.server.workspaces.invalidate_listing()
                 self._send_json(200, result['result'])
                 return True
             if result['status'] in ('failed', 'cancelled','interrupted'):
@@ -717,6 +722,10 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         result = management.dispatch(method, parts[2:],
             {key: values[0] for key, values in (query or {}).items()}, payload)
+        if method in ('POST', 'PUT', 'DELETE') and len(parts) >= 3 and parts[2] in (
+            'database-files', 'databases', 'database-snapshots', 'database-uploads', 'storage-maintenance'
+        ):
+            self.server.workspaces.invalidate_listing()
         self._server_ms = (time.perf_counter() - started) * 1000
         self._send_json(200, result)
         return True

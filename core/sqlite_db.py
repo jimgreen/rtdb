@@ -201,16 +201,26 @@ class SQLiteTable(MutableSequence):
                 raise SchemaError(f'SQLite {self.name}: embedded schema changed; reopen the database')
             return True
 
-    def _connection(self):
+    def _connection(self, *, for_write=False):
         self.database._check_open()
         with self._connection_lock:
             if self._closed:
                 raise SQLiteStorageError('table is closed')
             slot = getattr(self._local, 'slot', None)
             connection = slot.connection if slot is not None else None
+            # 若此前以只读模式打开，但本次调用明确需要写入且表本身可写，则透明升级为读写连接
+            if connection is not None and for_write and getattr(slot, 'readonly', False) and not self.read_only:
+                self._connections.discard(connection)
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+                self._local.slot = None
+                connection = None
             if connection is None:
+                use_ro = self.read_only or (bool(getattr(self.database, 'connect_readonly', False)) and not for_write)
                 if self.native:
-                    mode = 'ro' if self.read_only else 'rw'
+                    mode = 'ro' if use_ro else 'rw'
                     target = f'{self.path.as_uri()}?mode={mode}'
                 else:
                     target = self.path
@@ -221,7 +231,7 @@ class SQLiteTable(MutableSequence):
                         mode = connection.execute('PRAGMA journal_mode=WAL').fetchone()[0]
                         if mode.lower() != 'wal':
                             raise SQLiteStorageError('WAL mode unavailable')
-                    if not self.read_only:
+                    if not use_ro:
                         connection.execute('PRAGMA synchronous=FULL')
                     connection.execute(f'PRAGMA mmap_size={self.database.mmap_size}')
                     connection.execute('PRAGMA cache_size=-8192')
@@ -230,6 +240,7 @@ class SQLiteTable(MutableSequence):
                     connection.close()
                     raise
                 slot = _ThreadConnectionSlot(connection)
+                slot.readonly = use_ro
                 self._connections.add(connection)
                 weakref.finalize(slot, _release_thread_connection, connection, self._connections, self._connection_lock)
                 self._local.slot = slot
@@ -238,7 +249,7 @@ class SQLiteTable(MutableSequence):
     def _write(self, callback):
         if self.read_only:
             raise SQLiteStorageError('原生 SQLite 表由应用维护，RTDB 仅支持读取')
-        c = self._connection()
+        c = self._connection(for_write=True)
         if c.in_transaction:
             raise SQLiteStorageError('nested transactions are not supported')
         # Retry lock acquisition only. Never replay a callback or an ambiguous
@@ -1613,7 +1624,7 @@ class SQLiteWriteProcess(SQLiteWriteClient):
 class SQLiteDatabase:
     def __init__(self, directory=None, *, schema_directory=None, busy_timeout=5.0,
                  transaction_retries=3, mmap_size=256 * 1024 * 1024, database_file=None,
-                 native_writable=False):
+                 native_writable=False, connect_readonly=False):
         if busy_timeout < 0 or transaction_retries < 1 or mmap_size < 0:
             raise ValueError('invalid SQLite timeout/retry/mmap configuration')
         self.directory = Path(directory or Path.cwd() / 'dat').expanduser().resolve()
@@ -1621,6 +1632,9 @@ class SQLiteDatabase:
         self.schema_directory = Path(schema_directory) if schema_directory else self.directory.parent / 'def/table'
         self.database_file = database_file
         self.native_writable = native_writable
+        # 只读连接标志：对原生 SQLite 强制 ?mode=ro 打开（避免只读请求关闭时触发 GB 级 WAL Checkpoint），
+        # 同时保持 table.read_only 准确反映业务可写性。
+        self.connect_readonly = bool(connect_readonly)
         schema_name = None
         if database_file is not None:
             if not sqlite_filename(database_file):
