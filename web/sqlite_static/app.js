@@ -595,7 +595,7 @@ function renderLogs() {
           record.duration_ms != null ? `${Number(record.duration_ms).toFixed(2)} ms` : ""
         ].filter(Boolean);
         const copyBtn = action(t("logs.copyDetail"), () => {
-          void navigator.clipboard?.writeText(JSON.stringify(record, null, 2))
+          void safeCopyText(JSON.stringify(record, null, 2))
             .then(() => notice(t("logs.copied")))
             .catch(() => notice("复制失败", true));
         }, "secondary small");
@@ -2350,7 +2350,7 @@ function openCellInspector(record, column) {
   if (dispEl) dispEl.textContent = dispVal === "" ? "—" : dispVal;
   if (rawEl) rawEl.textContent = formattedRaw;
   const copyText = (text, okMsg) => {
-    navigator.clipboard?.writeText(text).then(() => notice(okMsg)).catch(() => notice(okMsg));
+    void safeCopyText(text).then(() => notice(okMsg)).catch(() => notice("复制失败", true));
   };
   if (el("inspect-copy-raw")) el("inspect-copy-raw").onclick = () => copyText(formattedRaw, t("logs.copied") || "已复制");
   if (el("inspect-copy-display")) el("inspect-copy-display").onclick = () => copyText(dispVal, t("logs.copied") || "已复制");
@@ -3391,20 +3391,7 @@ function gridSelectionClipboardText(model) {
   )).join("\t")).join("\r\n");
 }
 function writeClipboardText(text) {
-  const textarea = node("textarea"); textarea.value = text; textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed"; textarea.style.top = "0"; textarea.style.opacity = "0"; textarea.style.pointerEvents = "none";
-  document.body.append(textarea); textarea.focus({ preventScroll: true }); textarea.select();
-  let copied = false;
-  const onCopy = (event) => {
-    if (event.clipboardData) event.clipboardData.setData("text/plain", text);
-    event.preventDefault(); copied = true;
-  };
-  document.addEventListener("copy", onCopy);
-  try { copied = document.execCommand("copy") || copied; } catch { /* Use the asynchronous API below. */ }
-  document.removeEventListener("copy", onCopy); textarea.remove();
-  if (copied) return Promise.resolve();
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  return Promise.reject(new Error("浏览器拒绝访问剪贴板，请使用 Ctrl+C 或授予页面剪贴板权限"));
+  return safeCopyText(text);
 }
 async function copySelectedCells() {
   requireTable();

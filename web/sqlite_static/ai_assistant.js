@@ -385,21 +385,13 @@
     const text = String(str || "");
     if (!text) return false;
     try {
-      if (navigator.clipboard?.writeText) {
+      if (typeof safeCopyText === "function") {
+        await safeCopyText(text);
+      } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-        noticeFn?.(tr("ai.copiedCode", "已复制"), "ok");
-        return true;
+      } else {
+        return false;
       }
-    } catch {}
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
       noticeFn?.(tr("ai.copiedCode", "已复制"), "ok");
       return true;
     } catch { return false; }

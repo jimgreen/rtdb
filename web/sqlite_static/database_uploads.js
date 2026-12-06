@@ -53,14 +53,13 @@ const databaseUploads={
   pause(){this.paused=true;this.controller?.abort();this.message('正在暂停，将保留服务端已确认的进度…');},
   async digest(blob){
     const bytes=await blob.arrayBuffer();
-    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(value=>value.toString(16).padStart(2,'0')).join('');
+    const hash=await safeSha256Hex(bytes);
     return {bytes,hash};
   },
   sameFile(file){return this.session&&file.name===this.session.filename&&file.size===this.session.size&&file.lastModified===this.session.last_modified;},
   async start(){
     if(this.active||state.busy)return;
     const file=el('chunk-file').files[0];if(!file)return;
-    if(!crypto.subtle){this.message('此入口需要通过 localhost 或 HTTPS 访问，以便校验上传内容。');return;}
     if(!/\.db$/i.test(file.name)||!file.size||file.size>2*1024**3){this.message('请选择不超过2 GiB的 .db 整库快照');return;}
     if(this.session&&!this.sameFile(file)&&this.session.state!=='ready'){this.message('文件名称、大小或修改时间不同。请选择原文件，或先放弃当前临时上传。');return;}
     this.active=true;this.paused=false;this.controls();

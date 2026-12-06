@@ -79,7 +79,6 @@ const efileImports={
         this.validation=result;this.session.validation=result;this.render(true);this.message('全部数据已校验。请核对记录数、重复KEY警告和各表字段，再确认导入。');return;
       }
       if(!file||!file.size||file.size>128*1024**2||!/\.e$/i.test(file.name))throw Error('请选择不超过128 MiB的非空 E 文件');
-      if(!crypto.subtle)throw Error('请通过 localhost 或 HTTPS 访问，以校验上传内容');
       if(this.session&&!this.sameFile(file))throw Error('请选择原文件，或先清除临时上传');
       if(!this.session){this.session={id:safeRandomUUID().replaceAll('-',''),kind:'e',database:state.database,encoding:el('definition-encoding').value,filename:file.name,size:file.size,last_modified:file.lastModified};this.remember();}
       this.session=await request('database-uploads','POST',this.session);this.controls();

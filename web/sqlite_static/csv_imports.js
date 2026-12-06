@@ -59,7 +59,6 @@ const csvImports={
   async start(){
     if(this.active||state.busy)return;
     const file=el('csv-file').files[0];if(!file)return;
-    if(!crypto.subtle){this.message('请通过 localhost 或 HTTPS 访问，以便校验上传内容。');return;}
     if(!/\.csv$/i.test(file.name)||!file.size||file.size>128*1024**2){this.message('请选择不超过128 MiB的非空 CSV 文件');return;}
     if(this.session&&!this.sameFile(file)){this.message('请选择原文件，或先清除临时上传。');return;}
     if(hasPendingData()||state.schemaDirty){this.message('请先保存或撤销页面修改');return;}
