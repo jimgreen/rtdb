@@ -57,6 +57,9 @@ rtdb-web = "web.sqlite_server:main"
 rtdb-server = "web.server:main"
 rtdb-mcp = "web.mcp_server:main"
 
+[tool.setuptools]
+py-modules = ["config"]
+
 [tool.setuptools.packages.find]
 include = ["core*", "web*"]
 exclude = ["benchmarks*", "docs*", "def*"]

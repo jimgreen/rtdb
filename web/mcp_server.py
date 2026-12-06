@@ -309,11 +309,14 @@ def create_standalone_mcp_server(
     *,
     root: Path | str | None = None,
     workspace_dir: Path | str | None = None,
+    scene: Path | str | None = None,
+    strict_root: bool | None = None,
     data_dir: Path | str | None = None,
     schema_dir: Path | str | None = None,
     readonly: bool = False,
 ):
     """创建独立运行的 RTDB MCP Server（用于 stdio 模式或嵌入式脚本调用）。"""
+    import config
     from types import SimpleNamespace
     from .management import SQLiteManagement
     from .sample_points import SampleTrendRegistry
@@ -322,9 +325,18 @@ def create_standalone_mcp_server(
     from .workspace import WorkspaceCatalog
     from .write_receipts import AuditDelivery
 
-    base = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
-    ws_path = Path(workspace_dir) if workspace_dir is not None else Path("../workspace")
-    catalog = WorkspaceCatalog(base / ws_path, strict_root=workspace_dir is not None)
+    base = Path(root).resolve() if root else config.PROJECT_ROOT
+    effective_root, active_scene = config.resolve_workspace_root(
+        workspace=workspace_dir,
+        scene=scene,
+        root=base,
+    )
+    use_strict = (
+        bool(strict_root)
+        if strict_root is not None
+        else (workspace_dir is not None or scene is not None)
+    )
+    catalog = WorkspaceCatalog(effective_root, strict_root=use_strict, scene=active_scene)
     if catalog.strict_root:
         data_dir, schema_dir = catalog.storage_paths(data_dir, schema_dir)
     manager = SQLiteManager(
@@ -370,14 +382,11 @@ def create_standalone_mcp_server(
 
 
 def main(argv: list[str] | None = None) -> int:
+    import config
+
     parser = argparse.ArgumentParser(description="RTDB MCP (Model Context Protocol) stdio 服务端")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="RTDB 仓库根目录")
-    parser.add_argument(
-        "--workspace-dir",
-        type=Path,
-        default=Path("../workspace"),
-        help="允许访问的数据库工作区根目录（默认 ../workspace）",
-    )
+    parser.add_argument("--root", type=Path, default=config.PROJECT_ROOT, help="RTDB 仓库根目录")
+    config.add_workspace_scene_args(parser)
     parser.add_argument("--data-dir", type=Path, help="默认数据目录（位于工作区内）")
     parser.add_argument("--schema-dir", type=Path, help="默认结构定义导出目录（位于工作区内）")
     parser.add_argument("--readonly", action="store_true", help="开启严格只读模式，禁止所有写操作工具")
@@ -386,12 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     mcp, close_all = create_standalone_mcp_server(
         root=args.root,
         workspace_dir=args.workspace_dir,
+        scene=args.scene,
+        strict_root=True,
         data_dir=args.data_dir,
         schema_dir=args.schema_dir,
         readonly=args.readonly,
     )
+    scene_hint = f", scene={mcp.toolset.workspaces.scene}" if mcp.toolset.workspaces.scene else ""
     sys.stderr.write(
-        f"[rtdb-mcp] stdio server ready (workspace={mcp.toolset.workspaces.root}, readonly={args.readonly})\n"
+        f"[rtdb-mcp] stdio server ready (workspace={mcp.toolset.workspaces.root}{scene_hint}, readonly={args.readonly})\n"
     )
     sys.stderr.flush()
     try:

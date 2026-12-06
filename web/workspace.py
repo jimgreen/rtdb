@@ -43,9 +43,10 @@ def _ordinary(path):
 
 
 class WorkspaceCatalog:
-    def __init__(self, root, default=None, *, strict_root=False):
+    def __init__(self, root, default=None, *, strict_root=False, scene=''):
         self.root = Path(root).resolve()
         self.strict_root = strict_root
+        self.scene = str(scene or '')
         self.root_id = sha256(os.fsencode(os.path.normcase(self.root))).hexdigest()
         self.default = default
         self.contexts = OrderedDict()
@@ -225,12 +226,14 @@ class WorkspaceCatalog:
                 if cached is not None and (now - cached[0]) < self._listing_cache_ttl:
                     return {
                         'workspace_root': cached[1]['workspace_root'],
+                        'scene': self.scene,
                         'directories': [dict(item, files=list(item['files'])) for item in cached[1]['directories']],
                         'default_data_dir': str(self.default.sqlite_manager.data_dir),
                     }
         directories = self._scan_listing()
         result = {
             'workspace_root': str(self.root),
+            'scene': self.scene,
             'directories': directories,
             'default_data_dir': str(self.default.sqlite_manager.data_dir),
         }
@@ -238,6 +241,7 @@ class WorkspaceCatalog:
             self._listing_cache = (time.monotonic(), result)
         return {
             'workspace_root': result['workspace_root'],
+            'scene': self.scene,
             'directories': [dict(item, files=list(item['files'])) for item in directories],
             'default_data_dir': result['default_data_dir'],
         }
