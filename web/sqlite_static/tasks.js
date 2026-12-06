@@ -13,7 +13,7 @@ const backgroundTasks = {
   remember(task) { try { sessionStorage.setItem(this.storageKey,JSON.stringify({id:task.id,database:task.database,path:task.path,draftKey:task.draftKey,draftRevision:task.draftRevision})); } catch {} },
   clear() { try { sessionStorage.removeItem(this.storageKey); } catch {} },
   async prepare(path,database) {
-    const task={id:crypto.randomUUID().replaceAll('-',''),database,path:path.split('?')[0],...(/\/(cell-edits|schema)$/.test(path)?await localDrafts.saving(path.endsWith('/schema')?'schema':'data'):{})};
+    const task={id:safeRandomUUID().replaceAll('-',''),database,path:path.split('?')[0],...(/\/(cell-edits|schema)$/.test(path)?await localDrafts.saving(path.endsWith('/schema')?'schema':'data'):{})};
     this.remember(task);return task;
   },
   async follow(task, { persist = true } = {}) {

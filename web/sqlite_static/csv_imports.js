@@ -65,7 +65,7 @@ const csvImports={
     if(hasPendingData()||state.schemaDirty){this.message('请先保存或撤销页面修改');return;}
     this.active=true;this.paused=false;this.controls();
     try{
-      if(!this.session){this.session={id:crypto.randomUUID().replaceAll('-',''),kind:'csv',...this.target,filename:file.name,size:file.size,last_modified:file.lastModified,encoding:el('csv-encoding').value};this.remember();}
+      if(!this.session){this.session={id:safeRandomUUID().replaceAll('-',''),kind:'csv',...this.target,filename:file.name,size:file.size,last_modified:file.lastModified,encoding:el('csv-encoding').value};this.remember();}
       // After a lost create response only the ID may be in browser storage; open() resolves it.
       this.session=await request('database-uploads','POST',this.session);
       this.remember();this.render();

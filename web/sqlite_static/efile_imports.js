@@ -81,7 +81,7 @@ const efileImports={
       if(!file||!file.size||file.size>128*1024**2||!/\.e$/i.test(file.name))throw Error('请选择不超过128 MiB的非空 E 文件');
       if(!crypto.subtle)throw Error('请通过 localhost 或 HTTPS 访问，以校验上传内容');
       if(this.session&&!this.sameFile(file))throw Error('请选择原文件，或先清除临时上传');
-      if(!this.session){this.session={id:crypto.randomUUID().replaceAll('-',''),kind:'e',database:state.database,encoding:el('definition-encoding').value,filename:file.name,size:file.size,last_modified:file.lastModified};this.remember();}
+      if(!this.session){this.session={id:safeRandomUUID().replaceAll('-',''),kind:'e',database:state.database,encoding:el('definition-encoding').value,filename:file.name,size:file.size,last_modified:file.lastModified};this.remember();}
       this.session=await request('database-uploads','POST',this.session);this.controls();
       if(this.session.state==='error')throw Error(this.session.error||'请清除后重新上传');
       const size=this.session.chunk_size;

@@ -1,6 +1,6 @@
 // Browser-local recovery only. Restoring a draft never writes database records.
 const localDrafts={
-  prefix:'rtdb-cell-draft-v2:',owner:crypto.randomUUID(),owned:new Set(),timer:null,suspended:false,signatures:new Map(),peers:new Map(),ready:false,
+  prefix:'rtdb-cell-draft-v2:',owner:safeRandomUUID(),owned:new Set(),timer:null,suspended:false,signatures:new Map(),peers:new Map(),ready:false,
   async init(){
     try{await draftStore.init();this.ready=true;}catch(error){notice('本地草稿存储不可用：'+error.message,true);return;}
     if(typeof BroadcastChannel!=='undefined'){
@@ -55,7 +55,7 @@ const localDrafts={
         const signature=JSON.stringify([state.version,value]);
         let data=this.read(key);
         if(this.signatures.get(key)!==signature){
-          data={...value,key,scope:state.historyScope,owner:this.owner,kind,revision:crypto.randomUUID(),at:new Date().toISOString(),database:state.database,table:state.table,schema:state.version};
+          data={...value,key,scope:state.historyScope,owner:this.owner,kind,revision:safeRandomUUID(),at:new Date().toISOString(),database:state.database,table:state.table,schema:state.version};
           const pending=draftStore.put(data).then(()=>this.signatures.set(key,signature));writes.push(pending);this.owned.add(key);
         }
         if(emergency&&data){const encoded=JSON.stringify(data);if(encoded.length<=2*1024*1024)localStorage.setItem('rtdb-draft-emergency:'+key,encoded);}

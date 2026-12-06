@@ -66,7 +66,7 @@ const databaseUploads={
     this.active=true;this.paused=false;this.controls();
     try{
       if(!this.sameFile(file)){
-        this.session={id:crypto.randomUUID().replaceAll('-',''),filename:file.name,size:file.size,last_modified:file.lastModified,sha256:el('chunk-sha').value.trim()};this.remember();
+        this.session={id:safeRandomUUID().replaceAll('-',''),filename:file.name,size:file.size,last_modified:file.lastModified,sha256:el('chunk-sha').value.trim()};this.remember();
       }
       this.session=await request('database-uploads','POST',this.session);this.remember();this.render();
       if(this.session.state==='ready'){this.message('该文件已校验完成，可直接恢复。');return;}
