@@ -309,6 +309,7 @@ def create_standalone_mcp_server(
     *,
     root: Path | str | None = None,
     workspace_dir: Path | str | None = None,
+    runtime: Path | str | None = None,
     scene: Path | str | None = None,
     strict_root: bool | None = None,
     data_dir: Path | str | None = None,
@@ -326,17 +327,24 @@ def create_standalone_mcp_server(
     from .write_receipts import AuditDelivery
 
     base = Path(root).resolve() if root else config.PROJECT_ROOT
+    active_runtime = config.get_runtime(runtime)
     effective_root, active_scene = config.resolve_workspace_root(
         workspace=workspace_dir,
+        runtime=runtime,
         scene=scene,
         root=base,
     )
     use_strict = (
         bool(strict_root)
         if strict_root is not None
-        else (workspace_dir is not None or scene is not None)
+        else (workspace_dir is not None or runtime is not None or scene is not None)
     )
-    catalog = WorkspaceCatalog(effective_root, strict_root=use_strict, scene=active_scene)
+    catalog = WorkspaceCatalog(
+        effective_root,
+        strict_root=use_strict,
+        runtime=active_runtime,
+        scene=active_scene,
+    )
     if catalog.strict_root:
         data_dir, schema_dir = catalog.storage_paths(data_dir, schema_dir)
     manager = SQLiteManager(
@@ -395,15 +403,19 @@ def main(argv: list[str] | None = None) -> int:
     mcp, close_all = create_standalone_mcp_server(
         root=args.root,
         workspace_dir=args.workspace_dir,
+        runtime=args.runtime,
         scene=args.scene,
         strict_root=True,
         data_dir=args.data_dir,
         schema_dir=args.schema_dir,
         readonly=args.readonly,
     )
-    scene_hint = f", scene={mcp.toolset.workspaces.scene}" if mcp.toolset.workspaces.scene else ""
+    runtime_val = getattr(mcp.toolset.workspaces, "runtime", "")
+    scene_val = getattr(mcp.toolset.workspaces, "scene", "")
+    runtime_hint = f", runtime={runtime_val}" if runtime_val else ""
+    scene_hint = f", scene={scene_val}" if scene_val else ""
     sys.stderr.write(
-        f"[rtdb-mcp] stdio server ready (workspace={mcp.toolset.workspaces.root}{scene_hint}, readonly={args.readonly})\n"
+        f"[rtdb-mcp] stdio server ready (workspace={mcp.toolset.workspaces.root}{runtime_hint}{scene_hint}, readonly={args.readonly})\n"
     )
     sys.stderr.flush()
     try:

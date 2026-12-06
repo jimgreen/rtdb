@@ -180,8 +180,8 @@ def resolve_workspace_root(
 ) -> tuple[Path, str]:
     """向后兼容：解析最终生效的工作目录路径与场景名称 ``(effective_root, active_scene)``。"""
     workspace_root = get_workspace(workspace, root=root)
-    active_runtime = get_runtime(runtime) if runtime is not None else normalize_subpath(RUNTIME, field_name="runtime")
-    active_scene = normalize_scene(scene) if scene is not None else normalize_scene(SCENE)
+    active_runtime = get_runtime(runtime)
+    active_scene = get_scene(scene)
     combined = "/".join(part for part in (active_runtime, active_scene) if part)
     if not combined:
         return workspace_root, ""
@@ -190,7 +190,7 @@ def resolve_workspace_root(
         effective.relative_to(workspace_root)
     except ValueError as error:
         raise ValueError(f"scene 路径不能超出 workspace 根目录：{combined!r}") from error
-    return effective, active_scene or combined
+    return effective, active_scene
 
 
 def add_workspace_scene_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -352,42 +352,43 @@ def get_workspace(
     *,
     root: str | os.PathLike[str] | None = None,
 ) -> Path:
-    """获取生效的 workspace 根目录（兼容 ``root`` 基准目录参数与动态 monkeypatch WORKSPACE）。"""
+    """获取生效的 workspace 根目录（兼容 ``root`` 基准目录参数、环境变量与动态修改 WORKSPACE）。"""
     base = Path(root).resolve() if root is not None else PROJECT_ROOT
     if workspace is not None and os.fspath(workspace).strip():
         return _resolve_workspace_path(workspace, base_dir=base)
     if root is not None or not get_config().path_overridden:
-        return _resolve_workspace_path(WORKSPACE, base_dir=base)
+        return resolve_config(base_dir=base).workspace
     return get_config().workspace
 
 
 def get_runtime(override: str | os.PathLike[str] | None = None) -> str:
     if override is not None:
         return normalize_subpath(override, field_name="runtime")
-    return normalize_subpath(RUNTIME, field_name="runtime") if not get_config().path_overridden else get_config().runtime
+    return resolve_config().runtime if not get_config().path_overridden else get_config().runtime
 
 
 def get_scene(scene: str | os.PathLike[str] | None = None) -> str:
     if scene is not None:
         return normalize_scene(scene)
-    return normalize_scene(SCENE) if not get_config().path_overridden else get_config().scene
+    return resolve_config().scene if not get_config().path_overridden else get_config().scene
 
 
 def get_host(override: str | None = None) -> str:
     if override is not None and str(override).strip():
         return normalize_host(override, default=HOST)
-    return get_config().host
+    return resolve_config().host if not get_config().overridden else get_config().host
 
 
 def get_port(service: str | None = None, *, override: int | str | None = None) -> int:
-    base_port = get_config().get_port(service)
+    base_cfg = resolve_config(service=service) if not get_config().overridden else get_config()
+    base_port = base_cfg.get_port(service)
     if override is not None and (not isinstance(override, str) or override.strip()):
         return normalize_port(override, default=base_port)
     return base_port
 
 
 def get_ports() -> dict[str, int]:
-    return get_config().ports_dict
+    return resolve_config().ports_dict if not get_config().overridden else get_config().ports_dict
 
 
 def get_scene_dir(

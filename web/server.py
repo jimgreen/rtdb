@@ -517,42 +517,52 @@ class FileMappedHTTPServer(ThreadingHTTPServer):
 
 
 def create_server(
-    host: str = "127.0.0.1",
-    port: int = 8877,
+    host: Optional[str] = None,
+    port: Optional[int] = None,
     *,
     root: Optional[os.PathLike[str] | str] = None,
     data_dir: Optional[os.PathLike[str] | str] = None,
     schema_dir: Optional[os.PathLike[str] | str] = None,
     engine: str = "sqlite",
     workspace_dir: Optional[os.PathLike[str] | str] = None,
+    runtime: Optional[os.PathLike[str] | str] = None,
     scene: Optional[os.PathLike[str] | str] = None,
     strict_root: Optional[bool] = None,
 ) -> ThreadingHTTPServer:
+    import config
+
+    resolved_host = config.get_host(host)
+    if port == 0 and not isinstance(port, bool):
+        resolved_port = 0
+    else:
+        resolved_port = config.get_port("web", override=port)
+
     if engine == "sqlite":
         from web.sqlite_server import create_sqlite_server
         return create_sqlite_server(
-            host,
-            port,
+            resolved_host,
+            resolved_port,
             root=root,
             data_dir=data_dir,
             schema_dir=schema_dir,
             workspace_dir=workspace_dir,
+            runtime=runtime,
             scene=scene,
             strict_root=strict_root,
         )
     if engine != "file_mapped":
         raise ValueError("engine must be file_mapped or sqlite")
-    if data_dir is None and (workspace_dir is not None or scene is not None or strict_root):
-        import config
+    if data_dir is None and (workspace_dir is not None or runtime is not None or scene is not None or strict_root):
         effective_root, _ = config.resolve_workspace_root(
             workspace=workspace_dir,
+            runtime=runtime,
             scene=scene,
             root=root,
         )
         data_dir = effective_root
     app = RTDBWebApp(root, data_dir=data_dir, schema_dir=schema_dir)
     try:
-        server = FileMappedHTTPServer((host, port), RequestHandler)
+        server = FileMappedHTTPServer((resolved_host, resolved_port), RequestHandler)
     except BaseException:
         app.db.close()
         raise
@@ -564,8 +574,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     import config
 
     parser = argparse.ArgumentParser(description="RTDB table definition and data web service")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8877)
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="服务监听主机地址（未指定时读取 config.HOST）",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help='服务监听端口（未指定时读取 config.PORTS["web"]）',
+    )
     parser.add_argument("--root", type=Path, default=config.PROJECT_ROOT)
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--schema-dir", type=Path)
@@ -580,10 +599,25 @@ def main(argv: Optional[list[str]] = None) -> int:
         schema_dir=args.schema_dir,
         engine=args.engine,
         workspace_dir=args.workspace_dir,
+        runtime=args.runtime,
         scene=args.scene,
         strict_root=(args.engine == "sqlite"),
     )
-    print(f"RTDB web service listening on http://{args.host}:{args.port}")
+    server_addr = getattr(server, "server_address", None)
+    if isinstance(server_addr, tuple) and len(server_addr) >= 2:
+        bind_host, bind_port = server_addr[0], server_addr[1]
+    else:
+        bind_host = config.get_host(args.host)
+        bind_port = 0 if (args.port == 0 and not isinstance(args.port, bool)) else config.get_port("web", override=args.port)
+    workspaces = getattr(server, "workspaces", None)
+    if workspaces is not None:
+        runtime_val = getattr(workspaces, "runtime", "")
+        scene_val = getattr(workspaces, "scene", "")
+        runtime_hint = f", runtime={runtime_val}" if runtime_val else ""
+        scene_hint = f", scene={scene_val}" if scene_val else ""
+        print(f"RTDB web service listening on http://{bind_host}:{bind_port} (workspace={workspaces.root}{runtime_hint}{scene_hint})")
+    else:
+        print(f"RTDB web service listening on http://{bind_host}:{bind_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

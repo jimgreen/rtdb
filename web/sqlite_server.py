@@ -249,6 +249,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             payload.update(
                 strict_root=workspace.strict_root,
                 root_id=workspace.root_id,
+                runtime=getattr(workspace, 'runtime', ''),
                 scene=getattr(workspace, 'scene', ''),
             )
         raw_body = json.dumps(browser_value(payload), ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -870,13 +871,14 @@ class SQLiteHTTPServer(ThreadingHTTPServer):
 
 
 def create_sqlite_server(
-    host='127.0.0.1',
-    port=8878,
+    host=None,
+    port=None,
     *,
     root=None,
     data_dir=None,
     schema_dir=None,
     workspace_dir=None,
+    runtime=None,
     scene=None,
     strict_root=None,
     mcp_readonly=False,
@@ -884,24 +886,37 @@ def create_sqlite_server(
     import config
     from .workspace import WorkspaceCatalog
 
+    resolved_host = config.get_host(host)
+    if port == 0 and not isinstance(port, bool):
+        resolved_port = 0
+    else:
+        resolved_port = config.get_port('sqlite', override=port)
+
     base = Path(root).resolve() if root else config.PROJECT_ROOT
+    active_runtime = config.get_runtime(runtime)
     effective_root, active_scene = config.resolve_workspace_root(
         workspace=workspace_dir,
+        runtime=runtime,
         scene=scene,
         root=base,
     )
     use_strict = (
         bool(strict_root)
         if strict_root is not None
-        else (workspace_dir is not None or scene is not None)
+        else (workspace_dir is not None or runtime is not None or scene is not None)
     )
-    catalog = WorkspaceCatalog(effective_root, strict_root=use_strict, scene=active_scene)
+    catalog = WorkspaceCatalog(
+        effective_root,
+        strict_root=use_strict,
+        runtime=active_runtime,
+        scene=active_scene,
+    )
     if catalog.strict_root:
         data_dir, schema_dir = catalog.storage_paths(data_dir, schema_dir)
     manager = SQLiteManager(data_dir or base / 'sqlite_dat', schema_dir or base / 'def' / 'table',
                             strict_paths=catalog.strict_root)
     try:
-        server = SQLiteHTTPServer((host, port), SQLiteRequestHandler)
+        server = SQLiteHTTPServer((resolved_host, resolved_port), SQLiteRequestHandler)
     except BaseException:
         manager.close()
         raise
@@ -931,7 +946,17 @@ def main(argv=None):
     import config
 
     parser = argparse.ArgumentParser(description='RTDB SQLite WEB management service')
-    parser.add_argument('--host', default='127.0.0.1'); parser.add_argument('--port', type=int, default=8878)
+    parser.add_argument(
+        '--host',
+        default=None,
+        help='服务监听主机地址（未指定时读取 config.HOST）',
+    )
+    parser.add_argument(
+        '--port',
+        type=int,
+        default=None,
+        help='服务监听端口（未指定时读取 config.PORTS["sqlite"]）',
+    )
     parser.add_argument('--root', type=Path, default=config.PROJECT_ROOT); parser.add_argument('--data-dir', type=Path); parser.add_argument('--schema-dir', type=Path)
     config.add_workspace_scene_args(parser)
     parser.add_argument('--mcp-readonly', action='store_true',
@@ -944,12 +969,22 @@ def main(argv=None):
         data_dir=args.data_dir,
         schema_dir=args.schema_dir,
         workspace_dir=args.workspace_dir,
+        runtime=args.runtime,
         scene=args.scene,
         strict_root=True,
         mcp_readonly=args.mcp_readonly,
     )
-    scene_hint = f", scene={server.workspaces.scene}" if server.workspaces.scene else ""
-    print(f'RTDB SQLite web service listening on http://{args.host}:{args.port} (workspace={server.workspaces.root}{scene_hint}, MCP Streamable HTTP: /mcp, /api/mcp)')
+    server_addr = getattr(server, 'server_address', None)
+    if isinstance(server_addr, tuple) and len(server_addr) >= 2:
+        bind_host, bind_port = server_addr[0], server_addr[1]
+    else:
+        bind_host = config.get_host(args.host)
+        bind_port = 0 if (args.port == 0 and not isinstance(args.port, bool)) else config.get_port('sqlite', override=args.port)
+    runtime_val = getattr(server.workspaces, 'runtime', '')
+    scene_val = getattr(server.workspaces, 'scene', '')
+    runtime_hint = f", runtime={runtime_val}" if runtime_val else ""
+    scene_hint = f", scene={scene_val}" if scene_val else ""
+    print(f'RTDB SQLite web service listening on http://{bind_host}:{bind_port} (workspace={server.workspaces.root}{runtime_hint}{scene_hint}, MCP Streamable HTTP: /mcp, /api/mcp)')
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close()

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
@@ -18,11 +19,16 @@ import time
 import urllib.request
 from pathlib import Path
 
+DOCS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = DOCS_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import config
 from build_manual_pdf import find_chromium_binary
 
-DOCS_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = DOCS_DIR / "assets"
-BASE_URL = "http://127.0.0.1:8878"
+BASE_URL = f"http://{config.get_host()}:{config.get_port('sqlite')}"
 DEFAULT_WORKSPACE = "realtime/qinling/sqldb/agc"
 DEFAULT_DATABASE = "agc.db"
 
@@ -435,5 +441,16 @@ def capture_all() -> None:
             pass
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
+    global BASE_URL
+    parser = argparse.ArgumentParser(description="采集 RTDB Web 实景操作截图")
+    config.add_config_arguments(parser, service="sqlite", include_server=True)
+    args = parser.parse_args(argv)
+    cfg = config.apply_cli_config(args, service="sqlite")
+    BASE_URL = f"http://{cfg.host}:{cfg.get_port('sqlite')}"
     capture_all()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
