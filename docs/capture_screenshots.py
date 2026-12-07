@@ -29,7 +29,7 @@ from build_manual_pdf import find_chromium_binary
 
 ASSETS_DIR = DOCS_DIR / "assets"
 BASE_URL = f"http://{config.get_host()}:{config.get_port('sqlite')}"
-DEFAULT_WORKSPACE = "realtime/qinling/sqldb/agc"
+DEFAULT_WORKSPACE = "qinling/realtime/sqldb/agc"
 DEFAULT_DATABASE = "agc.db"
 
 

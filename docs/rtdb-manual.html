@@ -1016,11 +1016,11 @@ python -m web.server --engine file_mapped --port 8877</code></pre>
 
         <h3>4.1 多个工作区和数据库怎么切？</h3>
         <p>
-          点顶栏的数据库路径按钮（比如 <code>realtime/qinling/sqldb/agc/agc.db</code>），会直接下拉列出当前目录的所有 <code>.db</code> 库，点一下就能切换；点最下面的「浏览目录 / 上传 / 新建…」（或者<strong>双击左上角「RTDB 管理终端」标题</strong>）会弹出完整的数据库文件管理窗口。
+          点顶栏的数据库路径按钮（比如 <code>qinling/realtime/sqldb/agc/agc.db</code>），会直接下拉列出当前目录的所有 <code>.db</code> 库，点一下就能切换；点最下面的「浏览目录 / 上传 / 新建…」（或者<strong>双击左上角「RTDB 管理终端」标题</strong>）会弹出完整的数据库文件管理窗口。
         </p>
         <ul>
           <li><strong>目录隔离不串库：</strong>不同目录下可以放同名 <code>.db</code>，不同库里也可以有同名表；浏览器按目录和库分别保存 SQL 历史、草稿和列宽，切库前如果有未保存的修改会主动提醒，不会静默丢数。</li>
-          <li><strong>网址直接定位库：</strong>可以把带参数的地址直接发给同事，打开就进对应库，例如：<br><code>http://127.0.0.1:8878/?workspace=realtime/qinling/sqldb/agc&amp;database=agc.db</code></li>
+          <li><strong>网址直接定位库：</strong>可以把带参数的地址直接发给同事，打开就进对应库，例如：<br><code>http://127.0.0.1:8878/?workspace=qinling/realtime/sqldb/agc&amp;database=agc.db</code></li>
           <li><strong>文件管理全套工具：</strong>支持在指定目录下新建子目录、新建空库或带首张表的库、分块断点上传大 <code>.db</code> 文件、打包下载整库快照；碰到坏定义或老版本旧库，还能在列表里一键「重建内置定义」或「清理孤儿表」。</li>
           <li><strong>原生 SQLite 库互通：</strong>SCADA / PAS 自己在用的原生 SQLite 库，只要写入了 RTDB 内置定义（<code>storage_format=native</code>），就能直接在网页里查、改、增删记录和做安全 DDL，不影响原程序读取。</li>
         </ul>

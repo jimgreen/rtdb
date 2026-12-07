@@ -26,29 +26,29 @@ class ConfigModuleTests(unittest.TestCase):
         self.base = Path(self._tmp.name)
         self.ws_default = self.base / 'ws_default'
         self.ws_override = self.base / 'ws_override'
-        (self.ws_default / 'realtime' / 'qinling').mkdir(parents=True)
-        (self.ws_default / 'simulation' / 'qinling').mkdir(parents=True)
-        (self.ws_default / 'rt_a' / 'realtime' / 'qinling').mkdir(parents=True)
+        (self.ws_default / 'qinling' / 'realtime').mkdir(parents=True)
+        (self.ws_default / 'qinling' / 'simulation').mkdir(parents=True)
+        (self.ws_default / 'qinling' / 'realtime' / 'rt_a').mkdir(parents=True)
         (self.ws_override / 'custom_scene').mkdir(parents=True)
-        (self.ws_override / 'rt_b' / 'custom_scene').mkdir(parents=True)
+        (self.ws_override / 'custom_scene' / 'rt_b').mkdir(parents=True)
 
     def test_defaults_and_override_priority(self):
         with patch.object(config, 'WORKSPACE', str(self.ws_default)), \
-                patch.object(config, 'SCENE', 'realtime/qinling'):
+                patch.object(config, 'SCENE', 'qinling/realtime'):
             # 1. 不指定任何参数：完全采用 config.py 配置值
             effective, scene = config.resolve_workspace_root()
-            self.assertEqual(effective, (self.ws_default / 'realtime' / 'qinling').resolve())
-            self.assertEqual(scene, 'realtime/qinling')
+            self.assertEqual(effective, (self.ws_default / 'qinling' / 'realtime').resolve())
+            self.assertEqual(scene, 'qinling/realtime')
 
             # 2. 仅指定 workspace：workspace 用指定值，scene 沿用 config.py
             effective, scene = config.resolve_workspace_root(workspace=self.ws_override)
-            self.assertEqual(effective, (self.ws_override / 'realtime' / 'qinling').resolve())
-            self.assertEqual(scene, 'realtime/qinling')
+            self.assertEqual(effective, (self.ws_override / 'qinling' / 'realtime').resolve())
+            self.assertEqual(scene, 'qinling/realtime')
 
             # 3. 仅指定 scene：workspace 沿用 config.py，scene 用指定值
-            effective, scene = config.resolve_workspace_root(scene='simulation/qinling')
-            self.assertEqual(effective, (self.ws_default / 'simulation' / 'qinling').resolve())
-            self.assertEqual(scene, 'simulation/qinling')
+            effective, scene = config.resolve_workspace_root(scene='qinling/simulation')
+            self.assertEqual(effective, (self.ws_default / 'qinling' / 'simulation').resolve())
+            self.assertEqual(scene, 'qinling/simulation')
 
             # 4. 两者均指定（含显式传空串清空默认 scene）
             effective, scene = config.resolve_workspace_root(workspace=self.ws_override, scene='custom_scene')
@@ -58,6 +58,24 @@ class ConfigModuleTests(unittest.TestCase):
             effective, scene = config.resolve_workspace_root(workspace=self.ws_override, scene='')
             self.assertEqual(effective, self.ws_override.resolve())
             self.assertEqual(scene, '')
+
+            # 5. 同时指定 runtime 与 scene 时，目录拼接顺序统一为 <workspace>/<scene>/<runtime>
+            effective, scene = config.resolve_workspace_root(
+                workspace=self.ws_default,
+                runtime='realtime',
+                scene='qinling',
+            )
+            self.assertEqual(effective, (self.ws_default / 'qinling' / 'realtime').resolve())
+            self.assertEqual(scene, 'qinling')
+            cfg_combo = config.resolve_config(
+                workspace=self.ws_default,
+                runtime='realtime',
+                scene='qinling',
+            )
+            self.assertEqual(cfg_combo.scene_root_dir, (self.ws_default / 'qinling').resolve())
+            self.assertEqual(cfg_combo.runtime_dir, (self.ws_default / 'qinling' / 'realtime').resolve())
+            self.assertEqual(cfg_combo.scene_dir, (self.ws_default / 'qinling' / 'realtime').resolve())
+            self.assertEqual(cfg_combo.sqldb_dir, (self.ws_default / 'qinling' / 'realtime' / 'sqldb').resolve())
 
     def test_scene_rejects_traversal_and_absolute_paths(self):
         with self.assertRaises(ValueError):
@@ -87,11 +105,11 @@ class ConfigModuleTests(unittest.TestCase):
         args2 = parser.parse_args([
             '--workspace-dir', str(self.ws_default),
             '--runtime-name', 'rt_a',
-            '--scene', 'realtime/qinling',
+            '--scene', 'qinling/realtime',
         ])
         self.assertEqual(args2.workspace_dir, self.ws_default)
         self.assertEqual(args2.runtime, 'rt_a')
-        self.assertEqual(args2.scene, 'realtime/qinling')
+        self.assertEqual(args2.scene, 'qinling/realtime')
 
     def test_host_port_runtime_defaults_and_overrides_from_config(self):
         free_sqlite_port = _reserve_free_port()
@@ -103,7 +121,7 @@ class ConfigModuleTests(unittest.TestCase):
         with patch.dict(os.environ, clean_env, clear=True), \
                 patch.object(config, 'WORKSPACE', str(self.ws_default)), \
                 patch.object(config, 'RUNTIME', 'rt_a'), \
-                patch.object(config, 'SCENE', 'realtime/qinling'), \
+                patch.object(config, 'SCENE', 'qinling/realtime'), \
                 patch.object(config, 'HOST', '127.0.0.1'), \
                 patch.object(config, 'PORT', free_sqlite_port), \
                 patch.object(config, 'PORTS', {'web': free_web_port, 'sqlite': free_sqlite_port}):
@@ -114,13 +132,13 @@ class ConfigModuleTests(unittest.TestCase):
                 self.assertEqual(srv_sqlite.server_address[1], free_sqlite_port)
                 self.assertEqual(
                     srv_sqlite.workspaces.root,
-                    (self.ws_default / 'rt_a' / 'realtime' / 'qinling').resolve(),
+                    (self.ws_default / 'qinling' / 'realtime' / 'rt_a').resolve(),
                 )
                 self.assertEqual(srv_sqlite.workspaces.runtime, 'rt_a')
-                self.assertEqual(srv_sqlite.workspaces.scene, 'realtime/qinling')
+                self.assertEqual(srv_sqlite.workspaces.scene, 'qinling/realtime')
                 listing = srv_sqlite.workspaces.listing(refresh=True)
                 self.assertEqual(listing['runtime'], 'rt_a')
-                self.assertEqual(listing['scene'], 'realtime/qinling')
+                self.assertEqual(listing['scene'], 'qinling/realtime')
             finally:
                 srv_sqlite.server_close()
 
@@ -130,7 +148,7 @@ class ConfigModuleTests(unittest.TestCase):
                 self.assertEqual(srv_web.server_address[0], '127.0.0.1')
                 self.assertEqual(srv_web.server_address[1], free_web_port)
                 self.assertEqual(srv_web.workspaces.runtime, 'rt_a')
-                self.assertEqual(srv_web.workspaces.scene, 'realtime/qinling')
+                self.assertEqual(srv_web.workspaces.scene, 'qinling/realtime')
             finally:
                 srv_web.server_close()
 
@@ -146,7 +164,7 @@ class ConfigModuleTests(unittest.TestCase):
                 self.assertGreater(srv_override.server_address[1], 0)
                 self.assertEqual(
                     srv_override.workspaces.root,
-                    (self.ws_override / 'rt_b' / 'custom_scene').resolve(),
+                    (self.ws_override / 'custom_scene' / 'rt_b').resolve(),
                 )
                 self.assertEqual(srv_override.workspaces.runtime, 'rt_b')
                 self.assertEqual(srv_override.workspaces.scene, 'custom_scene')
@@ -158,10 +176,10 @@ class ConfigModuleTests(unittest.TestCase):
             try:
                 self.assertEqual(
                     mcp_default.toolset.workspaces.root,
-                    (self.ws_default / 'rt_a' / 'realtime' / 'qinling').resolve(),
+                    (self.ws_default / 'qinling' / 'realtime' / 'rt_a').resolve(),
                 )
                 self.assertEqual(mcp_default.toolset.workspaces.runtime, 'rt_a')
-                self.assertEqual(mcp_default.toolset.workspaces.scene, 'realtime/qinling')
+                self.assertEqual(mcp_default.toolset.workspaces.scene, 'qinling/realtime')
             finally:
                 close_default()
 
@@ -173,7 +191,7 @@ class ConfigModuleTests(unittest.TestCase):
             try:
                 self.assertEqual(
                     mcp_override.toolset.workspaces.root,
-                    (self.ws_override / 'rt_b' / 'custom_scene').resolve(),
+                    (self.ws_override / 'custom_scene' / 'rt_b').resolve(),
                 )
                 self.assertEqual(mcp_override.toolset.workspaces.runtime, 'rt_b')
                 self.assertEqual(mcp_override.toolset.workspaces.scene, 'custom_scene')
@@ -196,7 +214,7 @@ class ConfigModuleTests(unittest.TestCase):
 
         with patch.object(config, 'WORKSPACE', str(self.ws_default)), \
                 patch.object(config, 'RUNTIME', 'rt_a'), \
-                patch.object(config, 'SCENE', 'realtime/qinling'), \
+                patch.object(config, 'SCENE', 'qinling/realtime'), \
                 patch.object(config, 'HOST', '127.0.0.1'), \
                 patch.object(config, 'PORTS', {'web': 9877, 'sqlite': 9878}):
             def fake_create_sqlite(host, port, **kwargs):

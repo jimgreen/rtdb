@@ -121,7 +121,7 @@ def _tool_spec(
 
 _WS_PROP = {
     "type": "string",
-    "description": "工作区相对目录路径（如 'realtime/qinling/sqldb/agc'），留空或 '.' 表示根目录。",
+    "description": "工作区相对目录路径（如 'qinling/realtime/sqldb/agc'），留空或 '.' 表示根目录。",
 }
 _DB_PROP = {
     "type": "string",

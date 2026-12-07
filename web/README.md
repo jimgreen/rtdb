@@ -152,7 +152,7 @@ SQLite Web 使用一个文件根目录。默认是仓库根目录的 `../workspa
 
 启动参数 `--workspace-dir` 可指定已有的绝对目录，也可用相对于 `--root` 的路径。默认数据目录为 `.`，定义目录为数据目录下的 `.rtdb-schema`。可用 `--data-dir` 和 `--schema-dir` 配置根目录内的其他位置，相对参数均从文件根目录解析。API 返回的数据和文件路径也以根目录为基准。目录请求只接受使用 `/` 分隔的相对路径，拒绝绝对路径、父级跳转、符号链接和 Windows 联接点。扫描跳过隐藏目录及运行日志。数据库、定义、任务、上传和快照均使用根目录内的目录。
 
-例如 `http://127.0.0.1:8877/?workspace=realtime/qinling/sqldb/model&database=devices.db`。数据库文件名与目录在 URL 中分别指定，不同目录可以使用相同文件名。同一浏览器会记住每个文件根目录上次使用的位置和各目录最后打开的数据库。直接打开首页时自动恢复，链接中的目录和数据库优先。API `GET /api/manage/workspaces` 返回根目录（`path: "."`）及各级子目录。验证命令为 `python -m unittest web.test_workspace`。
+例如 `http://127.0.0.1:8877/?workspace=qinling/realtime/sqldb/model&database=devices.db`。数据库文件名与目录在 URL 中分别指定，不同目录可以使用相同文件名。同一浏览器会记住每个文件根目录上次使用的位置和各目录最后打开的数据库。直接打开首页时自动恢复，链接中的目录和数据库优先。API `GET /api/manage/workspaces` 返回根目录（`path: "."`）及各级子目录。验证命令为 `python -m unittest web.test_workspace`。
 
 带 RTDB 内置定义的原生 SQLite 库（`storage_format=native`）可以在 Web 中查询、增删改记录，也可以新建表、修改表名和显示信息、增加或重命名字段，以及删除不受约束引用的字段和空表。结构变更使用 SQLite 的原生 DDL，物理表和内置定义在同一事务提交。已有字段的类型、默认值、主键及原有索引由原表定义。PAS、SCADA 等应用仍直接使用原表，调整它们依赖的表名和字段前应先核对应用配置。
 
@@ -265,7 +265,7 @@ python -m web.server --engine sqlite
 ```powershell
 python -m web.server --engine sqlite --host 127.0.0.1 --port 8877 `
   --workspace-dir D:\codex\workspace `
-  --data-dir realtime/qinling/sqldb/model
+  --data-dir qinling/realtime/sqldb/model
 ```
 
 打开根地址即可使用浏览器管理页面。页面参考 `tools/rtdbmng` 提供表索引过滤、字段显示选择、SQL 增删改查、排序分页、记录增删改复制、批量修改、CSV/JSON 导入导出、多表备份恢复、数据检查、曲线和操作日志。
