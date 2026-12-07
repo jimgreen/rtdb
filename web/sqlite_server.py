@@ -39,6 +39,7 @@ from .sqlite_service import SQLiteManager, browser_value
 from .management import SQLiteManagement
 from .sample_points import SampleTrendRegistry, read_sample_points
 from .tasks import TaskRegistry
+from .web_tls import add_tls_arguments, resolve_cli_tls, wrap_http_server_tls
 from core import SchemaError
 from core.sqlite_db import SQLiteBusyError
 
@@ -911,6 +912,8 @@ def create_sqlite_server(
     scene=None,
     strict_root=None,
     mcp_readonly=False,
+    ssl_cert=None,
+    ssl_key=None,
 ):
     import config
     from .workspace import WorkspaceCatalog
@@ -965,6 +968,7 @@ def create_sqlite_server(
             manager.data_dir / '.web-ai' / 'config.json',
             mcp_readonly=bool(mcp_readonly),
         )
+        wrap_http_server_tls(server, ssl_cert, ssl_key)
     except BaseException:
         server.server_close()
         raise
@@ -990,7 +994,9 @@ def main(argv=None):
     config.add_workspace_scene_args(parser)
     parser.add_argument('--mcp-readonly', action='store_true',
                         help='将内置 Streamable HTTP MCP 端点 (/mcp, /api/mcp) 限制为只读模式')
+    add_tls_arguments(parser)
     args = parser.parse_args(argv)
+    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parent.parent)
     server = create_sqlite_server(
         args.host,
         args.port,
@@ -1002,6 +1008,8 @@ def main(argv=None):
         scene=args.scene,
         strict_root=True,
         mcp_readonly=args.mcp_readonly,
+        ssl_cert=tls_paths[0] if tls_paths else None,
+        ssl_key=tls_paths[1] if tls_paths else None,
     )
     server_addr = getattr(server, 'server_address', None)
     if isinstance(server_addr, tuple) and len(server_addr) >= 2:
@@ -1013,7 +1021,8 @@ def main(argv=None):
     scene_val = getattr(server.workspaces, 'scene', '')
     runtime_hint = f", runtime={runtime_val}" if runtime_val else ""
     scene_hint = f", scene={scene_val}" if scene_val else ""
-    print(f'RTDB SQLite web service listening on http://{bind_host}:{bind_port} (workspace={server.workspaces.root}{runtime_hint}{scene_hint}, MCP Streamable HTTP: /mcp, /api/mcp)')
+    scheme = 'https' if getattr(server, 'tls_enabled', False) else 'http'
+    print(f'RTDB SQLite web service listening on {scheme}://{bind_host}:{bind_port} (workspace={server.workspaces.root}{runtime_hint}{scene_hint}, MCP Streamable HTTP: /mcp, /api/mcp)')
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close()

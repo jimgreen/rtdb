@@ -11,9 +11,9 @@
   ];
 
   const PAN_MODES = [
-    { id: 'left', label: '左移', title: '左移模式：最新时刻贴右，历史向左滚动' },
+    { id: 'right', label: '自然周期', title: '自然整周期（00:00:00 至 59:59 / 23:59:59 / 月末）' },
     { id: 'center', label: '切中', title: '切中模式：当前/指定时刻居中，左右对称' },
-    { id: 'right', label: '右移', title: '右移模式：自然周期起点贴左，向右推进' },
+    { id: 'left', label: '左移', title: '滚动模式：最新时刻贴右' },
   ];
 
   const VALID_UNITS = new Set(UNITS.map((u) => u.id));
@@ -27,11 +27,11 @@
     return VALID_UNITS.has(unit) ? unit : fallback;
   }
 
-  function normalizePanMode(panMode, fallback = 'left') {
+  function normalizePanMode(panMode, fallback = 'right') {
     return VALID_PANS.has(panMode) ? panMode : fallback;
   }
 
-  /** 计算指定时刻所属自然周期的 [start, end]（左闭右开毫秒时间戳）。 */
+  /** 计算指定时刻所属自然整周期的闭区间 [start, end]（结束至 :59.999 / 23:59:59.999）及周期跨度 span。 */
   function naturalBounds(anchorMs, unit) {
     const d = new Date(anchorMs);
     const y = d.getFullYear();
@@ -39,35 +39,35 @@
     const day = d.getDate();
     const h = d.getHours();
     const min = d.getMinutes();
+    let start;
+    let nextStart;
     switch (unit) {
-      case 'minute': {
-        const start = new Date(y, m, day, h, min, 0, 0).getTime();
-        return { start, end: start + 60_000 };
-      }
-      case 'hour': {
-        const start = new Date(y, m, day, h, 0, 0, 0).getTime();
-        return { start, end: start + 3_600_000 };
-      }
-      case 'day': {
-        const start = new Date(y, m, day, 0, 0, 0, 0).getTime();
-        const end = new Date(y, m, day + 1, 0, 0, 0, 0).getTime();
-        return { start, end };
-      }
-      case 'month': {
-        const start = new Date(y, m, 1, 0, 0, 0, 0).getTime();
-        const end = new Date(y, m + 1, 1, 0, 0, 0, 0).getTime();
-        return { start, end };
-      }
-      case 'year': {
-        const start = new Date(y, 0, 1, 0, 0, 0, 0).getTime();
-        const end = new Date(y + 1, 0, 1, 0, 0, 0, 0).getTime();
-        return { start, end };
-      }
-      default: {
-        const start = new Date(y, m, day, h, 0, 0, 0).getTime();
-        return { start, end: start + 3_600_000 };
-      }
+      case 'minute':
+        start = new Date(y, m, day, h, min, 0, 0).getTime();
+        nextStart = start + 60_000;
+        break;
+      case 'hour':
+        start = new Date(y, m, day, h, 0, 0, 0).getTime();
+        nextStart = start + 3_600_000;
+        break;
+      case 'day':
+        start = new Date(y, m, day, 0, 0, 0, 0).getTime();
+        nextStart = new Date(y, m, day + 1, 0, 0, 0, 0).getTime();
+        break;
+      case 'month':
+        start = new Date(y, m, 1, 0, 0, 0, 0).getTime();
+        nextStart = new Date(y, m + 1, 1, 0, 0, 0, 0).getTime();
+        break;
+      case 'year':
+        start = new Date(y, 0, 1, 0, 0, 0, 0).getTime();
+        nextStart = new Date(y + 1, 0, 1, 0, 0, 0, 0).getTime();
+        break;
+      default:
+        start = new Date(y, m, day, h, 0, 0, 0).getTime();
+        nextStart = start + 3_600_000;
+        break;
     }
+    return { start, end: nextStart - 1, nextStart, span: Math.max(60_000, nextStart - start) };
   }
 
   /** 按当前周期跨度前后平移 anchorMs（精确处理自然月/闰年）。 */
@@ -97,22 +97,22 @@
   /** 根据单位、平移模式、实时基准时刻与可选锁定锚点计算 [start, end] 与 span。 */
   function computeRange(state, nowMs = Date.now()) {
     const unit = normalizeUnit(state?.unit, 'hour');
-    const panMode = normalizePanMode(state?.panMode, 'left');
+    const panMode = normalizePanMode(state?.panMode, 'right');
     const pinned = Number.isFinite(state?.pinnedMs);
     const anchor = pinned ? state.pinnedMs : nowMs;
     const nat = naturalBounds(anchor, unit);
-    const span = Math.max(60_000, nat.end - nat.start);
+    const span = nat.span;
 
     if (panMode === 'right') {
       return { start: nat.start, end: nat.end, span, anchor, pinned, unit, panMode };
     }
     if (panMode === 'center') {
       const half = Math.round(span / 2);
-      return { start: anchor - half, end: anchor + half, span, anchor, pinned, unit, panMode };
+      return { start: anchor - half, end: anchor + half - 1, span, anchor, pinned, unit, panMode };
     }
-    // 默认 'left'：锚点贴右端（若为自然日/月/年的手动指定，左移时以该周期末尾或锚点贴右）
+    // 'left'：最新时刻贴右端，历史向左滚动
     const end = pinned ? nat.end : anchor;
-    return { start: end - span, end, span, anchor, pinned, unit, panMode };
+    return { start: end - span + 1, end, span, anchor, pinned, unit, panMode };
   }
 
   /** 将旧版分钟数近似映射为周期单位。 */
@@ -158,7 +158,7 @@
 
     const state = {
       unit: normalizeUnit(options.unit, 'hour'),
-      panMode: normalizePanMode(options.panMode, 'left'),
+      panMode: normalizePanMode(options.panMode, 'right'),
       pinnedMs: Number.isFinite(options.pinnedMs) ? Number(options.pinnedMs) : null,
     };
 
@@ -183,7 +183,8 @@
       btn.setAttribute('role', 'tab');
       btn.addEventListener('click', () => {
         state.unit = u.id;
-        // 点击「当分/当时/当日/当月/当年」一键回到当前实时周期
+        // 点击「当分/当时/当日/当月/当年」一键回到当前自然整周期（00:00:00 ~ 59:59 / 23:59:59 / 月末）
+        state.panMode = 'right';
         state.pinnedMs = null;
         syncUI();
         notify();
@@ -192,46 +193,44 @@
       unitButtons.set(u.id, btn);
     }
 
-    // 2. 平移步进与 3 态平移模式胶囊（◀ [左移 | 切中 | 右移] ▶）
+    // 2. 极简三键平移胶囊（◀ | 当前 | ▶）
+    const navSeg = document.createElement('div');
+    navSeg.className = 'scada-tw-seg scada-tw-nav-seg';
+    navSeg.setAttribute('role', 'group');
+    navSeg.setAttribute('aria-label', '时间窗口平移');
+
     const prevBtn = document.createElement('button');
     prevBtn.type = 'button';
-    prevBtn.className = 'scada-tw-step';
+    prevBtn.className = 'scada-tw-btn scada-tw-arrow';
     prevBtn.textContent = '◀';
     prevBtn.title = '向前平移一个周期';
     prevBtn.setAttribute('aria-label', '向前平移一个周期');
 
-    const panSeg = document.createElement('div');
-    panSeg.className = 'scada-tw-seg';
-    panSeg.setAttribute('role', 'tablist');
-    panSeg.setAttribute('aria-label', '窗口平移模式');
-    const panButtons = new Map();
-    for (const p of PAN_MODES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'scada-tw-btn';
-      btn.dataset.twPan = p.id;
-      btn.textContent = p.label;
-      btn.title = p.title;
-      btn.setAttribute('role', 'tab');
-      btn.addEventListener('click', () => {
-        state.panMode = p.id;
-        syncUI();
-        notify();
-      });
-      panSeg.appendChild(btn);
-      panButtons.set(p.id, btn);
-    }
+    const currentBtn = document.createElement('button');
+    currentBtn.type = 'button';
+    currentBtn.className = 'scada-tw-btn';
+    currentBtn.dataset.twPan = 'current';
+    currentBtn.textContent = '当前';
+    currentBtn.title = '回到当前自然整周期';
 
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
-    nextBtn.className = 'scada-tw-step';
+    nextBtn.className = 'scada-tw-btn scada-tw-arrow';
     nextBtn.textContent = '▶';
     nextBtn.title = '向后平移一个周期';
     nextBtn.setAttribute('aria-label', '向后平移一个周期');
 
     prevBtn.addEventListener('click', () => {
       const base = Number.isFinite(state.pinnedMs) ? state.pinnedMs : getNow();
+      state.panMode = 'right';
       state.pinnedMs = shiftAnchor(base, state.unit, -1);
+      syncUI();
+      notify();
+    });
+
+    currentBtn.addEventListener('click', () => {
+      state.panMode = 'right';
+      state.pinnedMs = null;
       syncUI();
       notify();
     });
@@ -240,12 +239,14 @@
       const now = getNow();
       const base = Number.isFinite(state.pinnedMs) ? state.pinnedMs : now;
       const moved = shiftAnchor(base, state.unit, 1);
-      // 超过当前周期末时自动解除锁定，恢复实时跟随
-      const nowEnd = naturalBounds(now, state.unit).end;
-      state.pinnedMs = moved >= nowEnd ? null : moved;
+      const nowBounds = naturalBounds(now, state.unit);
+      state.panMode = 'right';
+      state.pinnedMs = moved >= nowBounds.start ? null : moved;
       syncUI();
       notify();
     });
+
+    navSeg.append(prevBtn, currentBtn, nextBtn);
 
     // 3. 手动指定某分 / 某时 / 某日 / 某月 / 某年选择器（随周期动态切换）
     const pickerWrap = document.createElement('span');
@@ -301,6 +302,7 @@
       const ts = new Date(minInput.value).getTime();
       if (!Number.isFinite(ts)) return;
       state.unit = 'minute';
+      state.panMode = 'right';
       state.pinnedMs = ts;
       syncUI();
       notify();
@@ -313,6 +315,7 @@
       const h = state.unit === 'hour' ? (Number(hourSelect.value) || 0) : 12;
       const ts = new Date(parts[0], parts[1] - 1, parts[2], h, 0, 0, 0).getTime();
       if (!Number.isFinite(ts)) return;
+      state.panMode = 'right';
       state.pinnedMs = ts;
       syncUI();
       notify();
@@ -327,6 +330,7 @@
       const ts = new Date(parts[0], parts[1] - 1, 1, 0, 0, 0, 0).getTime();
       if (!Number.isFinite(ts)) return;
       state.unit = 'month';
+      state.panMode = 'right';
       state.pinnedMs = ts;
       syncUI();
       notify();
@@ -336,6 +340,7 @@
       const y = Number(yearSelect.value);
       if (!Number.isFinite(y)) return;
       state.unit = 'year';
+      state.panMode = 'right';
       state.pinnedMs = new Date(y, 0, 1, 0, 0, 0, 0).getTime();
       syncUI();
       notify();
@@ -356,7 +361,7 @@
       notify();
     });
 
-    el.append(unitSeg, prevBtn, panSeg, nextBtn, pickerWrap, pinBadge);
+    el.append(unitSeg, navSeg, pickerWrap);
 
     function syncUI() {
       const now = getNow();
@@ -368,11 +373,9 @@
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
       }
-      for (const [id, btn] of panButtons) {
-        const active = id === state.panMode;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-      }
+      const isCurrent = !Number.isFinite(state.pinnedMs);
+      currentBtn.classList.toggle('is-active', isCurrent);
+      currentBtn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
 
       minInput.hidden = state.unit !== 'minute';
       dateInput.hidden = state.unit !== 'hour' && state.unit !== 'day';
@@ -385,8 +388,6 @@
       if (document.activeElement !== hourSelect) hourSelect.value = String(d.getHours());
       if (document.activeElement !== monthInput) monthInput.value = formatMonthInput(anchor);
       if (document.activeElement !== yearSelect) populateYearSelect(d.getFullYear());
-
-      pinBadge.hidden = !Number.isFinite(state.pinnedMs);
     }
 
     function notify() {
@@ -426,9 +427,9 @@
       setState,
       getRange,
       syncUI,
-      reset(unit = 'hour', panMode = 'left') {
+      reset(unit = 'hour', panMode = 'right') {
         state.unit = normalizeUnit(unit, 'hour');
-        state.panMode = normalizePanMode(panMode, 'left');
+        state.panMode = normalizePanMode(panMode, 'right');
         state.pinnedMs = null;
         syncUI();
         notify();

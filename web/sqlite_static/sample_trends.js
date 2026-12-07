@@ -508,7 +508,7 @@ window.rtdbSampleTrends = (function () {
     if (!host) return null;
     stTimeWindow = window.ScadaTimeWindow.create({
       unit: "hour",
-      panMode: "left",
+      panMode: "right",
       getNow: () => Date.now() + state.serverOffsetMs,
       onChange: (twState, range) => {
         const next = clone(state.settings);
@@ -536,7 +536,7 @@ window.rtdbSampleTrends = (function () {
         : "hour";
       tw.setState({
         unit: view.tw_unit || fallbackUnit,
-        panMode: view.tw_pan_mode || "left",
+        panMode: view.tw_pan_mode || "right",
         pinnedMs: Number.isFinite(view.tw_pinned_ms) ? view.tw_pinned_ms : null,
       }, { silent: true });
     }
@@ -1637,7 +1637,7 @@ window.rtdbSampleTrends = (function () {
     const next = clone(state.settings);
     next.view.range_mode = "rolling";
     next.view.tw_unit = "hour";
-    next.view.tw_pan_mode = "left";
+    next.view.tw_pan_mode = "right";
     next.view.tw_pinned_ms = null;
     next.view.window_minutes = 60;
     next.view.step_seconds = 0;
@@ -1646,7 +1646,7 @@ window.rtdbSampleTrends = (function () {
     next.view.axes.left.auto = true;
     next.view.axes.right.auto = true;
     state.focusedKey = null;
-    if (stTimeWindow) stTimeWindow.setState({ unit: "hour", panMode: "left", pinnedMs: null }, { silent: true });
+    if (stTimeWindow) stTimeWindow.setState({ unit: "hour", panMode: "right", pinnedMs: null }, { silent: true });
     void saveSettings(next, { silent: true });
   }
 

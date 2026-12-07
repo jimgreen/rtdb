@@ -76,23 +76,24 @@
     throw new Error('缺少可导出的文件内容');
   }
 
-  async function saveToLocal(filename, payload, pickerTypes) {
-    if (typeof window.showSaveFilePicker === 'function') {
-      try {
-        const opts = { suggestedName: filename };
-        if (Array.isArray(pickerTypes) && pickerTypes.length) opts.types = pickerTypes;
-        const handle = await window.showSaveFilePicker(opts);
-        const writable = await handle.createWritable();
-        await writable.write(payload.blob);
-        await writable.close();
-        return { mode: 'local', cancelled: false, picker: true, filename: handle.name || filename };
-      } catch (err) {
-        if (err && err.name === 'AbortError') {
-          return { mode: 'cancelled', cancelled: true };
-        }
-        // 非安全上下文或系统选择器受限时降级为标准浏览器下载
-      }
-    }
+  function buildPickerTypes(filename, mime, explicitTypes) {
+    if (Array.isArray(explicitTypes) && explicitTypes.length) return explicitTypes;
+    const match = /\.([a-zA-Z0-9]{1,10})$/.exec(String(filename || ''));
+    if (!match) return undefined;
+    const ext = '.' + match[1].toLowerCase();
+    const baseMime = String(mime || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+    const acceptMime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(baseMime) ? baseMime : 'application/octet-stream';
+    return [{ description: `${ext.toUpperCase()} 文件`, accept: { [acceptMime]: [ext] } }];
+  }
+
+  async function saveToLocalWithHandle(handle, filename, payload) {
+    const writable = await handle.createWritable();
+    await writable.write(payload.blob);
+    await writable.close();
+    return { mode: 'local', cancelled: false, picker: true, filename: handle.name || filename };
+  }
+
+  function triggerBrowserDownload(filename, payload) {
     const url = URL.createObjectURL(payload.blob);
     const link = document.createElement('a');
     link.href = url;
@@ -217,10 +218,15 @@
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
-      dirPanel.hidden = currentMode !== 'server';
+      const isServer = currentMode === 'server';
+      dirPanel.hidden = !isServer;
+      const canPickLocal = typeof window.showSaveFilePicker === 'function';
+      submitBtn.textContent = isServer
+        ? '保存到服务器'
+        : (canPickLocal ? '选择路径并保存' : '下载到本机');
       hideOverwrite();
       setError('');
-      if (currentMode === 'server') {
+      if (isServer) {
         loadDirs(dirInput.value);
       }
     }
@@ -293,16 +299,35 @@
       if (!overwrite) hideOverwrite();
       setBusy(true);
       try {
-        const payload = await resolvePayload(job.options);
         if (currentMode === 'local') {
-          const res = await saveToLocal(filename, payload, job.options.types);
-          if (res.mode === 'cancelled') {
-            setBusy(false);
-            return;
+          let pickedHandle = null;
+          if (typeof window.showSaveFilePicker === 'function') {
+            try {
+              const opts = { suggestedName: filename };
+              const pickerTypes = buildPickerTypes(
+                filename,
+                job.options.mime || job.options.mimeType || job.options.blob?.type,
+                job.options.types,
+              );
+              if (pickerTypes) opts.types = pickerTypes;
+              // 必须在任何 await fetch 之前同步唤起系统“另存为”窗口，保留浏览器用户手势激活。
+              pickedHandle = await window.showSaveFilePicker(opts);
+            } catch (err) {
+              if (err && err.name === 'AbortError') {
+                setBusy(false);
+                return;
+              }
+              pickedHandle = null;
+            }
           }
+          const payload = await resolvePayload(job.options);
+          const res = pickedHandle
+            ? await saveToLocalWithHandle(pickedHandle, filename, payload)
+            : triggerBrowserDownload(filename, payload);
           finish(res);
           return;
         }
+        const payload = await resolvePayload(job.options);
         const relDir = normalizeRelDir(dirInput.value);
         const body = {
           dir: relDir,

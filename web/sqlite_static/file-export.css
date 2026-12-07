@@ -19,6 +19,9 @@ dialog.scada-export-dialog[open] {
   display: flex;
   flex-direction: column;
 }
+.scada-export-dialog [hidden] {
+  display: none !important;
+}
 .scada-export-form {
   display: flex !important;
   flex-direction: column;

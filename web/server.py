@@ -528,8 +528,11 @@ def create_server(
     runtime: Optional[os.PathLike[str] | str] = None,
     scene: Optional[os.PathLike[str] | str] = None,
     strict_root: Optional[bool] = None,
+    ssl_cert: Optional[os.PathLike[str] | str] = None,
+    ssl_key: Optional[os.PathLike[str] | str] = None,
 ) -> ThreadingHTTPServer:
     import config
+    from web.web_tls import wrap_http_server_tls
 
     resolved_host = config.get_host(host)
     if port == 0 and not isinstance(port, bool):
@@ -549,6 +552,8 @@ def create_server(
             runtime=runtime,
             scene=scene,
             strict_root=strict_root,
+            ssl_cert=ssl_cert,
+            ssl_key=ssl_key,
         )
     if engine != "file_mapped":
         raise ValueError("engine must be file_mapped or sqlite")
@@ -563,6 +568,7 @@ def create_server(
     app = RTDBWebApp(root, data_dir=data_dir, schema_dir=schema_dir)
     try:
         server = FileMappedHTTPServer((resolved_host, resolved_port), RequestHandler)
+        wrap_http_server_tls(server, ssl_cert, ssl_key)
     except BaseException:
         app.db.close()
         raise
@@ -572,6 +578,7 @@ def create_server(
 
 def main(argv: Optional[list[str]] = None) -> int:
     import config
+    from web.web_tls import add_tls_arguments, resolve_cli_tls
 
     parser = argparse.ArgumentParser(description="RTDB table definition and data web service")
     parser.add_argument(
@@ -590,7 +597,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--schema-dir", type=Path)
     config.add_workspace_scene_args(parser)
     parser.add_argument("--engine", choices=("file_mapped", "sqlite"), default="sqlite")
+    add_tls_arguments(parser)
     args = parser.parse_args(argv)
+    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parent.parent)
     server = create_server(
         args.host,
         args.port,
@@ -602,6 +611,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         runtime=args.runtime,
         scene=args.scene,
         strict_root=(args.engine == "sqlite"),
+        ssl_cert=tls_paths[0] if tls_paths else None,
+        ssl_key=tls_paths[1] if tls_paths else None,
     )
     server_addr = getattr(server, "server_address", None)
     if isinstance(server_addr, tuple) and len(server_addr) >= 2:
@@ -610,14 +621,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         bind_host = config.get_host(args.host)
         bind_port = 0 if (args.port == 0 and not isinstance(args.port, bool)) else config.get_port("web", override=args.port)
     workspaces = getattr(server, "workspaces", None)
+    scheme = "https" if getattr(server, "tls_enabled", False) else "http"
     if workspaces is not None:
         runtime_val = getattr(workspaces, "runtime", "")
         scene_val = getattr(workspaces, "scene", "")
         runtime_hint = f", runtime={runtime_val}" if runtime_val else ""
         scene_hint = f", scene={scene_val}" if scene_val else ""
-        print(f"RTDB web service listening on http://{bind_host}:{bind_port} (workspace={workspaces.root}{runtime_hint}{scene_hint})")
+        print(f"RTDB web service listening on {scheme}://{bind_host}:{bind_port} (workspace={workspaces.root}{runtime_hint}{scene_hint})")
     else:
-        print(f"RTDB web service listening on http://{bind_host}:{bind_port}")
+        print(f"RTDB web service listening on {scheme}://{bind_host}:{bind_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

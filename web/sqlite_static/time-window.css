@@ -42,6 +42,11 @@
   background: rgba(148, 163, 184, 0.18) !important;
 }
 
+.scada-tw-btn.scada-tw-arrow {
+  padding: 0 7px !important;
+  font-size: 11px;
+}
+
 .scada-tw-btn.is-active {
   background: var(--accent, var(--primary, #2563eb)) !important;
   color: #ffffff !important;
