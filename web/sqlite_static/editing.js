@@ -136,7 +136,16 @@ function applyConflictChoices() {
     }
     record.baseline = structuredClone(conflict.current); record.row = structuredClone(conflict.current); record.ref = conflict.current_ref;
     const choices = new Map(controls.map((control) => [control.dataset.field, control.value]));
-    for (const edit of pending) if (choices.get(edit.column.eng_name) !== "server") setPendingCell(record, edit.column, edit.raw, false);
+    let keepLocal = false;
+    for (const edit of pending) {
+      if (choices.get(edit.column.eng_name) !== "server") {
+        keepLocal = true;
+        setPendingCell(record, edit.column, edit.raw, false);
+      }
+    }
+    // 用户在冲突弹窗中显式选择保留本地修改后，下次保存携带 force 跳过乐观锁指纹校验，避免高频刷新表陷入 409 死循环。
+    if (keepLocal) record.forceConflictSave = true;
+    else delete record.forceConflictSave;
   }
   resetEditHistory(); state.queryVersion = null; clearGridSelection(); rebindAddedChartSeries(); renderGrid(); drawChart();
   conflictChoices = []; el("save-warning-dialog").close();

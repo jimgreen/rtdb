@@ -25,8 +25,8 @@ class BatchEditQueryTests(unittest.TestCase):
         changes = [{'ref': r['ref'], 'values': {'value': 9.5}} for r in rows]
         selects = []
         original = SQLiteTable._connection
-        def traced(table):
-            connection = original(table)
+        def traced(table, *args, **kwargs):
+            connection = original(table, *args, **kwargs)
             connection.set_trace_callback(lambda sql: selects.append(sql) if
                 sql.startswith('SELECT ') and 'FROM "rtdb_data_devices"' in sql else None)
             return connection

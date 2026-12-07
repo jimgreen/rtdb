@@ -50,6 +50,95 @@ def fingerprint(value):
                                      default=encode_native_blob).encode()).hexdigest()
 
 
+# 高频后台采集/刷新产生的实时动态列；编辑其他静态配置列时，仅这些列被刷新不应触发 409 死循环。
+VOLATILE_REFRESH_COLUMNS = frozenset({
+    'raw_value', 'raw_status', 'raw_time', 'raw_quality',
+    'value', 'status', 'quality',
+    'refresh_time', 'refresh_time1', 'refresh_time2', 'refresh_time3',
+    'update_time', 'updated_at', 'last_update', 'last_refresh', 'sample_time', 'timestamp',
+    'cmd_time', 'cmd_handle_time',
+    '_version', 'rx_count', 'tx_count', 'heartbeat',
+})
+_SHA256_HEX_RE = re.compile(r'^[0-9a-f]{64}$')
+
+
+def is_volatile_column(column_name):
+    """判断列名是否属于已知的高频实时刷新动态列（大小写不敏感）。"""
+    return isinstance(column_name, str) and column_name.lower() in VOLATILE_REFRESH_COLUMNS
+
+
+def row_has_volatile_columns(row):
+    """判断记录是否包含至少一个实时动态列。"""
+    return isinstance(row, dict) and any(is_volatile_column(k) for k in row)
+
+
+def stable_fingerprint(row):
+    """计算剔除高频实时动态列后的静态配置列指纹。"""
+    return fingerprint({k: v for k, v in row.items() if not is_volatile_column(k)})
+
+
+def record_ref(row, primary_keys):
+    """构造标准记录引用，同时包含全行指纹与静态配置列指纹。"""
+    return {
+        'key': [row[key] for key in primary_keys],
+        'version': fingerprint(row),
+        'stable_version': stable_fingerprint(row),
+    }
+
+
+def coerce_base_values(manager, table, raw_base, fields):
+    """将客户端提交的字段原值安全归一化为列类型；格式异常时返回 None 以便回退严格冲突判定。"""
+    if not isinstance(raw_base, dict) or not fields:
+        return None
+    subset = {field: raw_base[field] for field in fields if field in raw_base}
+    if len(subset) != len(fields):
+        return None
+    try:
+        return manager._coerce(table, subset)
+    except (APIError, SchemaError, TypeError, ValueError):
+        return None
+
+
+def check_row_edit_conflict(current, values, *, version=None, stable_version=None, base_values=None, force=False):
+    """判定单条记录编辑是否存在乐观锁冲突。返回 True 表示冲突（应报 409），False 表示允许保存。
+
+    规则：
+    1. 记录已删除始终冲突；显式 force=True 跳过版本校验。
+    2. 全行指纹一致直接通过。
+    3. 全行指纹不一致时，version 必须是合法 64 位 SHA-256 指纹（防止 'stale' 等无效版本绕过）：
+       - 若客户端提供字段级原值 base_values：要求本次编辑的所有字段当前值均与原值一致，
+         且静态列指纹一致（若提供 stable_version）或该行包含实时动态列；
+       - 若客户端未提供 base_values，但本次仅修改静态配置列、表含动态列且 stable_version 一致：
+         说明仅后台刷新了动态列，允许直接保存。
+    """
+    if current is None:
+        return True
+    if force:
+        return False
+    if version == fingerprint(current):
+        return False
+    if not isinstance(version, str) or not _SHA256_HEX_RE.match(version):
+        return True
+    has_volatile = row_has_volatile_columns(current)
+    current_stable = stable_fingerprint(current) if has_volatile else None
+    if isinstance(base_values, dict) and values and set(values) <= set(base_values):
+        # 只要用户正在修改的任意列在数据库中已变化，必须报 409 冲突
+        if any(fingerprint(current.get(field)) != fingerprint(base_values.get(field)) for field in values):
+            return True
+        if stable_version is not None:
+            return not (has_volatile and stable_version == current_stable)
+        if has_volatile:
+            return False
+    if (
+        has_volatile
+        and values
+        and all(not is_volatile_column(field) for field in values)
+        and stable_version == current_stable
+    ):
+        return False
+    return True
+
+
 def browser_value(value):
     """Keep signed 64-bit identifiers exact in JavaScript."""
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 2 ** 53 - 1:
@@ -1734,7 +1823,8 @@ class SQLiteManager:
         with self.session(name) as table:
             with table._read_transaction() as c:
                 rows, total = self._selection(table, c, where, order, limit, offset)
-            return dict(rows=rows, versions=[fingerprint(r) for r in rows], total=total,
+            return dict(rows=rows, versions=[fingerprint(r) for r in rows],
+                        stable_versions=[stable_fingerprint(r) for r in rows], total=total,
                         limit=limit, offset=offset, primary_keys=list(table.primary_keys))
 
     def insert(self, name, payload):
@@ -1753,11 +1843,20 @@ class SQLiteManager:
             values = self._coerce(table, payload.get('values'))
             if any(k in values and values[k] != v for k, v in where.items()):
                 raise APIError(422, '编辑时不可更改主键；请使用复制记录创建新主键')
+            base_values = coerce_base_values(self, table, payload.get('base_values'), set(values))
+            force = bool(payload.get('force'))
             def update(c):
                 rows = table._select(c, where)
                 if not rows:
                     raise APIError(404, '记录已被删除，请刷新')
-                if payload.get('version') != fingerprint(rows[0]):
+                if check_row_edit_conflict(
+                    rows[0],
+                    values,
+                    version=payload.get('version'),
+                    stable_version=payload.get('stable_version'),
+                    base_values=base_values,
+                    force=force,
+                ):
                     raise APIError(409, '记录已被其他操作修改，请刷新后重新编辑')
                 return table._change(c, 'update', where, values, strict=True)
             from .write_receipts import write
@@ -1767,11 +1866,12 @@ class SQLiteManager:
         items = payload.get('records')
         if not isinstance(items, list) or not 1 <= len(items) <= 500:
             raise APIError(400, '请选择 1–500 条记录')
+        force_all = bool(payload.get('force'))
         with self.session(name, writable=True) as table:
             key_value = lambda values: values[0] if len(table.primary_keys) == 1 else tuple(values)
 
             def remove(c):
-                wheres, lookup_keys, versions, seen = [], [], [], set()
+                wheres, lookup_keys, versions, forces, seen = [], [], [], [], set()
                 for item in items:
                     if not isinstance(item, dict):
                         raise APIError(400, 'records 中每项必须是对象')
@@ -1786,11 +1886,12 @@ class SQLiteManager:
                     wheres.append(where)
                     lookup_keys.append(key_value([where[k] for k in table.primary_keys]))
                     versions.append(item.get('version'))
+                    forces.append(bool(force_all or item.get('force')))
                 # 批量读取待删记录完成版本校验，避免最多 500 次逐条 SELECT 往返。
                 current_rows = table.kv._get_many(c, lookup_keys)
-                for lookup_key, expected_version in zip(lookup_keys, versions):
+                for lookup_key, expected_version, force_item in zip(lookup_keys, versions, forces):
                     current = current_rows.get(lookup_key)
-                    if current is None or expected_version != fingerprint(current):
+                    if current is None or (not force_item and expected_version != fingerprint(current)):
                         raise APIError(409, '所选记录已变化，删除已撤销，请刷新')
                 return sum(table._change(c, 'delete', where, strict=True) for where in wheres)
             from .write_receipts import write

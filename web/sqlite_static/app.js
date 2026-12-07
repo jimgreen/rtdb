@@ -4058,11 +4058,38 @@ async function saveRow() {
   let payload;
   if (["edit", "batch"].includes(dialog.mode)) {
     const keys = dialog.definition.columns.filter((column) => column.primary_key).map((column) => column.eng_name);
-    if (dialog.mode === "edit") for (const key of keys) {
-      if (key in values && String(values[key]) !== String(dialog.records[0].row[key])) throw new Error("编辑不能更改主键，请使用“复制选中行”和“插入复制行”");
-      delete values[key];
+    if (dialog.mode === "edit") {
+      for (const key of keys) {
+        if (key in values && String(values[key]) !== String(dialog.records[0].row[key])) throw new Error("编辑不能更改主键，请使用“复制选中行”和“插入复制行”");
+        delete values[key];
+      }
+      // 单行弹窗仅提交相对基线实际发生变化的列，避免把未修改的高频动态列连带写回导致冲突或覆盖实时值。
+      const baseline = dialog.records[0]?.baseline || dialog.records[0]?.row;
+      if (baseline) {
+        const changed = {};
+        for (const [field, nextVal] of Object.entries(values)) {
+          if (JSON.stringify(nextVal) !== JSON.stringify(baseline[field])) changed[field] = nextVal;
+        }
+        if (!Object.keys(changed).length) {
+          el("row-dialog").close();
+          notice("没有需要保存的修改");
+          return;
+        }
+        values = changed;
+      }
     }
-    payload = { changes: dialog.records.map((record) => ({ ref: record.ref, values })) };
+    payload = {
+      changes: dialog.records.map((record) => {
+        const baseline = record.baseline || record.row;
+        const baseValues = baseline ? Object.fromEntries(Object.keys(values).map((field) => [field, baseline[field]])) : undefined;
+        return {
+          ref: record.ref,
+          values,
+          ...(baseValues ? { base_values: baseValues } : {}),
+          ...(record.forceConflictSave ? { force: true } : {}),
+        };
+      }),
+    };
   } else payload = { inserts: [values] };
   if (!await saveValidatedEdits(payload, dialog.table)) return;
   el("row-dialog").close(); log(`${el("row-dialog-title").textContent}：${dialog.table}`); notice("数据已保存"); await queryRows();
@@ -4071,9 +4098,13 @@ function pendingEditPayload() {
   const groups = new Map();
   for (const edit of state.pendingEdits.values()) {
     if (edit.record.draftId) continue;
-    const key = recordKey(edit.record); if (!groups.has(key)) groups.set(key, { record: edit.record, values: {} });
-    try { groups.get(key).values[edit.column.eng_name] = parseCellValue(edit.column, edit.raw); }
+    const key = recordKey(edit.record); if (!groups.has(key)) groups.set(key, { record: edit.record, values: {}, baseValues: {} });
+    const group = groups.get(key);
+    try { group.values[edit.column.eng_name] = parseCellValue(edit.column, edit.raw); }
     catch (error) { error.editTarget = {record: edit.record, field: edit.column.eng_name}; throw error; }
+    if (edit.record.baseline && edit.column.eng_name in edit.record.baseline) {
+      group.baseValues[edit.column.eng_name] = edit.record.baseline[edit.column.eng_name];
+    }
   }
   const inserts = draftRecords().map((record, index) => {
     const values = {};
@@ -4084,7 +4115,15 @@ function pendingEditPayload() {
     }
     return values;
   });
-  return { changes: [...groups.values()].map((group) => ({ ref: group.record.ref, values: group.values })), inserts };
+  return {
+    changes: [...groups.values()].map((group) => ({
+      ref: group.record.ref,
+      values: group.values,
+      ...(Object.keys(group.baseValues).length === Object.keys(group.values).length ? { base_values: group.baseValues } : {}),
+      ...(group.record.forceConflictSave ? { force: true } : {}),
+    })),
+    inserts,
+  };
 }
 async function saveCellEdits() {
   if (!hasPendingData()) return;
@@ -4107,6 +4146,7 @@ async function discardCellEdits() {
   if (!await confirmAction("撤销修改", `放弃当前页面 ${draftRecords().length} 条待新增记录和 ${state.pendingEdits.size} 个单元格的修改？`)) return false;
   state.records = state.records.filter((record) => !record.draftId);
   for (const record of state.records) {
+    delete record.forceConflictSave;
     if (!record.baseline) continue;
     record.row = structuredClone(record.baseline);
   }

@@ -279,3 +279,123 @@ class ScadaNativeSQLiteTests(unittest.TestCase):
         with SQLiteDatabase(self.root, schema_directory=self.schema_dir, database_file=self.path.name) as reopened:
             self.assertEqual(reopened['fes_yc_define'].get_by_pk(1)['value'], 12.5)
             self.assertEqual(reopened['fes_yc_define'].get_by_pk(2)['value'], 9.5)
+
+    def test_volatile_column_refresh_does_not_block_static_config_edits(self):
+        """后台持续刷新实时动态列时编辑静态配置列不报 409，外部改同一静态列仍报 409，force 可跳过冲突。"""
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute('''CREATE TABLE fes_yc_live (
+                rtu_id INTEGER NOT NULL,
+                pnt_no INTEGER NOT NULL,
+                name TEXT,
+                raw_scale REAL,
+                raw_value REAL,
+                value REAL,
+                status INTEGER,
+                refresh_time INTEGER,
+                _version INTEGER,
+                PRIMARY KEY (rtu_id, pnt_no)
+            ) WITHOUT ROWID''')
+            connection.execute(
+                'INSERT INTO fes_yc_live VALUES (1, 10, ?, 0.1, 100.0, 10.0, 0, 1700000001, 1)',
+                ('1号母线电压',),
+            )
+            live_def = TableDefinition.from_mapping({
+                'head': {'eng_name': 'fes_yc_live', 'chn_name': '实时遥测'},
+                'columns': [
+                    self._column('rtu_id', 'int', True),
+                    self._column('pnt_no', 'int', True),
+                    self._column('name', 'str'),
+                    self._column('raw_scale', 'float'),
+                    self._column('raw_value', 'float'),
+                    self._column('value', 'float'),
+                    self._column('status', 'int'),
+                    self._column('refresh_time', 'int'),
+                    self._column('_version', 'int'),
+                ],
+                'indexes': [],
+            }, self.schema_dir)
+            write_embedded_definition(connection, live_def, 'scdfe_c')
+
+        manager = SQLiteManager(self.root, self.schema_dir)
+        self.addCleanup(manager.close)
+        scoped = manager.for_database(self.path.name)
+        management = SQLiteManagement(scoped)
+
+        # 1) 打开页面拿到旧 ref 后，后台高频刷新 raw_value / value / status / refresh_time / _version
+        initial = management.rows('fes_yc_live', {})['records'][0]
+        ref = initial['ref']
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                'UPDATE fes_yc_live SET raw_value=234.5, value=23.45, status=1, refresh_time=1700000099, _version=99 '
+                'WHERE rtu_id=1 AND pnt_no=10'
+            )
+
+        # 2) 用户仅修改静态配置列 raw_scale 与 name -> 即使整行 fingerprint 已变也不应报 409
+        saved = management.cell_edits('fes_yc_live', {
+            'changes': [{
+                'ref': ref,
+                'values': {'raw_scale': 0.05, 'name': '1号主变高压侧电压'},
+                'base_values': {'raw_scale': 0.1, 'name': '1号母线电压'},
+            }],
+        })
+        self.assertEqual(saved, {'updated': 1})
+        after_static = management.rows('fes_yc_live', {})['records'][0]
+        self.assertEqual(after_static['row']['raw_scale'], 0.05)
+        self.assertEqual(after_static['row']['name'], '1号主变高压侧电压')
+        # 后台刷新出的最新动态值被完整保留，未被覆盖
+        self.assertEqual(after_static['row']['raw_value'], 234.5)
+        self.assertEqual(after_static['row']['value'], 23.45)
+        self.assertEqual(after_static['row']['refresh_time'], 1700000099)
+
+        # 3) 不传 base_values 仅凭 ref（含 stable_version）同样可跳过动态列刷新成功编辑静态列
+        ref2 = after_static['ref']
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                'UPDATE fes_yc_live SET raw_value=300.0, value=15.0, refresh_time=1700000120, _version=120 '
+                'WHERE rtu_id=1 AND pnt_no=10'
+            )
+        self.assertEqual(
+            management.cell_edits('fes_yc_live', {'changes': [{'ref': ref2, 'values': {'raw_scale': 0.02}}]}),
+            {'updated': 1},
+        )
+
+        # 4) SQLiteManager.edit 接口在后台刷新动态列后修改静态列同样不报 409
+        page = scoped.rows('fes_yc_live')
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                'UPDATE fes_yc_live SET raw_value=310.0, value=6.2, refresh_time=1700000150, _version=150 '
+                'WHERE rtu_id=1 AND pnt_no=10'
+            )
+        self.assertEqual(
+            scoped.edit('fes_yc_live', {
+                'key': [1, 10],
+                'values': {'name': '单行编辑更新'},
+                'version': page['versions'][0],
+                'stable_version': page['stable_versions'][0],
+            }),
+            {'updated': 1},
+        )
+
+        # 5) 若外部修改了同一静态列，仍准确报 409 冲突
+        ref3 = management.rows('fes_yc_live', {})['records'][0]['ref']
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("UPDATE fes_yc_live SET name='他人修改' WHERE rtu_id=1 AND pnt_no=10")
+        with self.assertRaises(APIError) as conflict_err:
+            management.cell_edits('fes_yc_live', {
+                'changes': [{'ref': ref3, 'values': {'name': '我的修改'}, 'base_values': {'name': '单行编辑更新'}}],
+            })
+        self.assertEqual(conflict_err.exception.status, 409)
+        self.assertEqual(conflict_err.exception.details['conflicts'][0]['current']['name'], '他人修改')
+
+        # 6) 若用户在冲突弹窗选择“保留本地修改”，携带 force=True 即使期间后台继续刷新动态列也能一次保存成功
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                'UPDATE fes_yc_live SET raw_value=999.0, refresh_time=1700000999 WHERE rtu_id=1 AND pnt_no=10'
+            )
+        forced = management.cell_edits('fes_yc_live', {
+            'changes': [{'ref': ref3, 'values': {'name': '强制保留本地'}, 'force': True}],
+        })
+        self.assertEqual(forced, {'updated': 1})
+        final_row = management.rows('fes_yc_live', {})['records'][0]['row']
+        self.assertEqual(final_row['name'], '强制保留本地')
+        self.assertEqual(final_row['raw_value'], 999.0)

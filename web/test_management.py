@@ -383,6 +383,32 @@ class ManagementTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual([item['ok'] for item in result['results']], [True, False])
 
+    def test_volatile_column_refresh_allows_static_edit_and_blocks_same_column_conflict(self):
+        """devices 表后台刷新动态列 value 后编辑静态列 name 不报 409；若外部也改了 name 或 value 仍报 409。"""
+        self.insert([record(1)])
+        ref = self.page()['records'][0]['ref']
+        self.assertIn('stable_version', ref)
+        with SQLiteDatabase(self.root / 'sqlite_dat', schema_directory=self.root / 'def/table') as database:
+            database['devices'].update_by_pk(('A', 1), {'value': 123.45})
+        # 仅 value（动态列）变化，修改静态列 name 应成功保存且保留最新 value
+        saved = self.manage('PUT', 'cell-edits', {
+            'changes': [{'ref': ref, 'values': {'name': '静默配置更新'}, 'base_values': {'name': '设备1'}}],
+        })
+        self.assertEqual(saved['updated'], 1)
+        row = self.page()['records'][0]['row']
+        self.assertEqual(row['name'], '静默配置更新')
+        self.assertEqual(row['value'], 123.45)
+        # 外部改动了静态列 name 后，再用旧 ref 改 name 必须报 409
+        self.manage('PUT', 'cell-edits', {
+            'changes': [{'ref': ref, 'values': {'name': '再次旧版本修改'}, 'base_values': {'name': '设备1'}}],
+        }, status=409)
+        # 显式 force=True 强制保留本地修改应成功
+        forced = self.manage('PUT', 'cell-edits', {
+            'changes': [{'ref': ref, 'values': {'name': '强制覆盖'}, 'force': True}],
+        })
+        self.assertEqual(forced['updated'], 1)
+        self.assertEqual(self.page()['records'][0]['row']['name'], '强制覆盖')
+
 
 if __name__ == '__main__':
     unittest.main()

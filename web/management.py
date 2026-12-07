@@ -16,7 +16,15 @@ from .audit import status_for_exception
 from .errors import APIError
 from .tasks import checkpoint, record_timing
 from . import write_receipts
-from .sqlite_service import FAST_COUNT_FILE_BYTES, fingerprint, browser_value, json_blob
+from .sqlite_service import (
+    FAST_COUNT_FILE_BYTES,
+    browser_value,
+    check_row_edit_conflict,
+    coerce_base_values,
+    fingerprint,
+    json_blob,
+    record_ref,
+)
 
 
 class SQLiteManagement:
@@ -53,8 +61,7 @@ class SQLiteManagement:
                     table_total, _ = self.manager._fast_row_count(table, connection)
                 else:
                     table_total = self.manager._row_count(table, connection)
-            records = [{'row': row, 'ref': {'key': [row[key] for key in table.primary_keys],
-                                           'version': fingerprint(row)}} for row in rows]
+            records = [{'row': row, 'ref': record_ref(row, table.primary_keys)} for row in rows]
         return dict(records=records, total=total, table_total=table_total, limit=limit, offset=offset,
                     elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
 
@@ -103,7 +110,7 @@ class SQLiteManagement:
             values=[tuple(item[k] for k in table.primary_keys) for item in coerced]
             lookup=[v[0] if len(v)==1 else v for v in values]
             rows=table.kv._get_many(connection,lookup)
-            records=[{'row':rows[key],'ref':{'key':list(values[i]),'version':fingerprint(rows[key])}} if key in rows else None for i,key in enumerate(lookup)]
+            records=[{'row':rows[key],'ref':record_ref(rows[key], table.primary_keys)} if key in rows else None for i,key in enumerate(lookup)]
         return {'records':records}
 
     def _sql(self, name, payload, *, exporting=False, page=None):
@@ -233,7 +240,7 @@ class SQLiteManagement:
             columns = output_columns
             timings['decode_ms']=(time.perf_counter()-decode_started)*1000
             version_started=time.perf_counter()
-            records = [{'row': row, 'ref': {'key': [row[key] for key in table.primary_keys], 'version': fingerprint(row)}}
+            records = [{'row': row, 'ref': record_ref(row, table.primary_keys)}
                        for row in rows] if editable and not exporting else []
             if page is not None and can_seek and rows:
                 page['edges']=[tuple(rows[i][k] for k in table.primary_keys) for i in (0,-1)]
@@ -331,7 +338,11 @@ class SQLiteManagement:
         records = payload.get('records')
         if not isinstance(records, list) or not 1 <= len(records) <= 500:
             raise APIError(400, '请选择 1–500 条记录')
-        return self.cell_edits(name, {'changes': [{'ref': record, 'values': payload.get('values')} for record in records]})
+        force = bool(payload.get('force'))
+        body = {'changes': [{'ref': record, 'values': payload.get('values')} for record in records]}
+        if force:
+            body['force'] = True
+        return self.cell_edits(name, body)
 
     @staticmethod
     def _cell_edit_payload(payload):
@@ -341,7 +352,7 @@ class SQLiteManagement:
             raise APIError(400, '请提供待保存记录，新增和修改分别最多 500 条')
         return changes, inserts
 
-    def _prepare_cell_edits(self, table, connection, changes, inserts):
+    def _prepare_cell_edits(self, table, connection, changes, inserts, *, force=False):
         new_rows, new_keys, warnings, issues = [], {}, [], []
         lookup = []
         key_value = lambda key: key[0] if len(table.primary_keys) == 1 else tuple(key)
@@ -412,32 +423,43 @@ class SQLiteManagement:
             if pk_tuple in seen:
                 raise APIError(400, '重复选择了同一记录')
             seen.add(pk_tuple)
-            references.append((reference, key_value([where[k] for k in table.primary_keys])))
+            change_force = bool(force or change.get('force'))
+            base_values = coerce_base_values(self.manager, table, change.get('base_values'), set(values))
+            references.append((reference, key_value([where[k] for k in table.primary_keys]), change_force, base_values))
             prepared.append((where, values))
-        current_rows = table.kv._get_many(connection, [key for _, key in references])
-        for (reference, key), (_, values) in zip(references, prepared):
+        current_rows = table.kv._get_many(connection, [key for _, key, _, _ in references])
+        for (reference, key, change_force, base_values), (_, values) in zip(references, prepared):
             current = current_rows.get(key)
-            if current is None or fingerprint(current) != reference.get('version'):
+            if check_row_edit_conflict(
+                current,
+                values,
+                version=reference.get('version'),
+                stable_version=reference.get('stable_version'),
+                base_values=base_values,
+                force=change_force,
+            ):
                 conflicts.append({'key':reference.get('key'),'fields':list(values),'current':current,
-                    'current_ref':{'key':reference.get('key'),'version':fingerprint(current)} if current else None})
+                    'current_ref':record_ref(current, table.primary_keys) if current else None})
         if conflicts:
             raise APIError(409,'记录已变化，本批修改未保存。请比较服务器值与本地值后重新保存。',details={'conflicts':conflicts})
         return prepared, new_rows
 
     def validate_edits(self, name, payload):
         changes, inserts = self._cell_edit_payload(payload)
+        force = bool(payload.get('force'))
         with self.manager.session(name) as table, table._read_transaction() as connection:
-            prepared, new_rows = self._prepare_cell_edits(table, connection, changes, inserts)
+            prepared, new_rows = self._prepare_cell_edits(table, connection, changes, inserts, force=force)
         return dict(ok=True, updated=len(prepared), inserted=len(new_rows))
 
     def cell_edits(self, name, payload):
         changes, inserts = self._cell_edit_payload(payload)
+        force = bool(payload.get('force'))
         opened=time.perf_counter()
         with self.manager.session(name) as table:
             record_timing('open_ms',opened)
             def update(connection):
                 started=time.perf_counter()
-                prepared, new_rows = self._prepare_cell_edits(table, connection, changes, inserts)
+                prepared, new_rows = self._prepare_cell_edits(table, connection, changes, inserts, force=force)
                 record_timing('validate_ms',started)
                 started=time.perf_counter()
                 updated = sum(table._change(connection, 'update', where, values, strict=True) for where, values in prepared)
