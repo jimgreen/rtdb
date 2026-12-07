@@ -1094,7 +1094,7 @@ window.rtdbSampleTrends = (function () {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      tooltipLines = [formatFullTime(hoverMs)];
+      tooltipLines = { time: formatFullTime(hoverMs), items: [] };
       for (const s of visibleSeries) {
         const entry = perSeriesPoints.get(s.key);
         const nearestPt = entry ? findNearestPoint(entry.validPts, hoverMs, entry.gapLimitMs) : null;
@@ -1109,7 +1109,7 @@ window.rtdbSampleTrends = (function () {
           ctx.fill();
           ctx.stroke();
         }
-        tooltipLines.push(`${s.name}: ${valText}`);
+        tooltipLines.items.push({ color: s.color || tokens.accent, name: s.name, value: valText });
       }
     }
 
@@ -1593,12 +1593,46 @@ window.rtdbSampleTrends = (function () {
     return Math.abs(best.t - targetMs) <= Math.max(maxDistMs, 30000) ? best : null;
   }
 
-  function showTooltip(lines, anchor) {
+  function showTooltip(payload, anchor) {
     const tip = el("st-chart-tooltip");
     if (!tip) return;
-    tip.textContent = lines.join("\n");
     tip.classList.remove("is-left");
     tip.style.right = "auto";
+    // 测量前先复位坐标并按绘图区实际可用宽度设上限，防止旧 left 挤压导致长名称截断数值。
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    if (anchor && typeof anchor === "object" && Number.isFinite(anchor.right) && Number.isFinite(anchor.left)) {
+      tip.style.maxWidth = Math.max(180, Math.floor(anchor.right - anchor.left - 8)) + "px";
+      tip.style.maxHeight = Math.max(48, Math.floor((anchor.bottom ?? 240) - (anchor.top ?? 0) - 8)) + "px";
+    }
+    if (Array.isArray(payload)) {
+      tip.textContent = payload.join("\n");
+    } else if (payload && typeof payload === "object") {
+      const frag = document.createDocumentFragment();
+      const timeEl = document.createElement("div");
+      timeEl.className = "st-tip-time";
+      timeEl.textContent = payload.time || "";
+      frag.append(timeEl);
+      for (const item of payload.items || []) {
+        const rowEl = document.createElement("div");
+        rowEl.className = "st-tip-row";
+        const labelEl = document.createElement("span");
+        labelEl.className = "st-tip-label";
+        const dotEl = document.createElement("span");
+        dotEl.className = "st-tip-dot";
+        dotEl.style.background = item.color || "currentColor";
+        const nameEl = document.createElement("span");
+        nameEl.className = "st-tip-name";
+        nameEl.textContent = item.name || "";
+        labelEl.append(dotEl, nameEl);
+        const valEl = document.createElement("span");
+        valEl.className = "st-tip-val";
+        valEl.textContent = item.value ?? "—";
+        rowEl.append(labelEl, valEl);
+        frag.append(rowEl);
+      }
+      tip.replaceChildren(frag);
+    }
     tip.hidden = false;
     if (anchor && typeof anchor === "object" && Number.isFinite(anchor.x)) {
       const gap = 12;

@@ -3039,12 +3039,15 @@ html[data-theme="sci-fi-matrix"] .badge {
 
 .st-chart-tooltip {
   position: absolute;
-  top: 38px;
-  right: 12px;
-  max-width: min(56%, 360px);
+  top: 0;
+  left: 0;
+  right: auto;
+  width: max-content;
+  max-width: calc(100% - 16px);
   max-height: calc(100% - 48px);
-  overflow: hidden;
-  padding: 6px 9px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -3053,9 +3056,49 @@ html[data-theme="sci-fi-matrix"] .badge {
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.5;
-  white-space: pre-wrap;
   pointer-events: none;
   z-index: 4;
+}
+.st-tip-time {
+  margin-bottom: 3px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.st-tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+}
+.st-tip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.st-tip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.st-tip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-tip-val {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .st-chart-tooltip.is-left {
