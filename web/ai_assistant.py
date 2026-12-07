@@ -1012,6 +1012,12 @@ class AgentHarness:
 
                 if hit_circuit_breaker:
                     notice = "\n\n（Harness 熔断保护：同一工具连续 3 次返回相同错误，已提前停止循环，请根据上方报错调整参数或 SQL。）"
+                    try:
+                        rlog = getattr(self.workspaces.default.sqlite_manager, 'runtime_log', None)
+                        if rlog is not None:
+                            rlog.log('WARNING', 'ai', 'circuit_breaker', f'AI Harness 触发熔断保护 sig={consecutive_error_sig}', details={'run_id': run.run_id, 'step': step})
+                    except Exception:
+                        pass
                     run.emit("delta", {"step": step, "delta": notice})
                     final_answer_text = (assistant_text + notice).strip()
                     new_history_entries.append({"role": "assistant", "content": final_answer_text})
@@ -1046,8 +1052,20 @@ class AgentHarness:
                 "steers": list(run.applied_steers),
             })
         except APIError as exc:
+            try:
+                rlog = getattr(self.workspaces.default.sqlite_manager, 'runtime_log', None)
+                if rlog is not None:
+                    rlog.log('WARNING', 'ai', 'api_error', f'AI Harness 接口异常：{exc.message}', details={'run_id': run.run_id, 'status': exc.status})
+            except Exception:
+                pass
             run.emit("error", {"status": exc.status, "error": exc.message})
         except Exception as exc:
+            try:
+                rlog = getattr(self.workspaces.default.sqlite_manager, 'runtime_log', None)
+                if rlog is not None:
+                    rlog.log('ERROR', 'ai', 'harness_error', 'AI Harness 执行异常', details={'run_id': run.run_id}, exc=exc)
+            except Exception:
+                pass
             run.emit("error", {"status": 500, "error": f"Harness 执行异常: {exc}"})
         finally:
             run.close()

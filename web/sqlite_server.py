@@ -296,6 +296,12 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             elif isinstance(exc, (ValueError, TypeError, OverflowError, sqlite3.Error)):
                 self._send_json(400, {'error': str(exc)})
             else:
+                try:
+                    rlog = getattr(self.context.sqlite_manager, 'runtime_log', None)
+                    if rlog is not None:
+                        rlog.log_throttled(f'http500:{self.path}', 'ERROR', 'http', 'unhandled_500', f'未预期服务端异常 {self.command} {self.path}', cooldown_sec=15.0, exc=exc)
+                except Exception:
+                    pass
                 if getattr(self.server.workspaces, 'strict_root', False):
                     self.log_error('Unhandled RTDB error: %s', exc)
                     self._send_json(500, {'error': '服务器处理失败，请查看服务日志'})
@@ -437,6 +443,20 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == '/favicon.ico':
                 self.send_response(204); self.end_headers(); return
+            if path in ('/runtime-logs', '/logs'):
+                from .runtime_log import render_runtime_log_viewer_html
+                body = render_runtime_log_viewer_html(
+                    module_title='RTDB 运行日志',
+                    api_prefix='/api/manage/runtime-logs',
+                    back_url='/',
+                ).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path in ('/manual', '/docs/manual', '/manual.html'):
                 serve_manual_response(self, fmt='html', download=False); return
             if path in ('/manual/download', '/docs/manual/download'):
@@ -703,6 +723,66 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             self._server_ms = (time.perf_counter() - started) * 1000
             self._send_json(200, {'readings': readings})
             return True
+        if len(parts) >= 3 and parts[2] == 'runtime-logs':
+            rlog = self.context.sqlite_manager.runtime_log
+            if parts == ['api', 'manage', 'runtime-logs', 'files'] and method == 'GET':
+                self._send_json(200, rlog.list_files(
+                    date_str=(query or {}).get('date', [''])[0],
+                    name_filter=(query or {}).get('name', [''])[0],
+                ))
+                return True
+            if parts == ['api', 'manage', 'runtime-logs', 'read'] and method == 'GET':
+                try:
+                    lim = int((query or {}).get('limit', ['500'])[0] or 500)
+                except (TypeError, ValueError):
+                    lim = 500
+                try:
+                    self._send_json(200, rlog.read_logs(
+                        file_name=(query or {}).get('file', [''])[0],
+                        date_str=(query or {}).get('date', [''])[0],
+                        name_filter=(query or {}).get('name', [''])[0],
+                        level=(query or {}).get('level', [''])[0],
+                        log_type=(query or {}).get('type', [''])[0],
+                        keyword=(query or {}).get('keyword', [''])[0],
+                        limit=lim,
+                        order=(query or {}).get('order', ['desc'])[0],
+                    ))
+                except ValueError as err:
+                    raise APIError(400, str(err)) from err
+                except FileNotFoundError as err:
+                    raise APIError(404, str(err)) from err
+                return True
+            if parts == ['api', 'manage', 'runtime-logs', 'download'] and method == 'GET':
+                try:
+                    fpath = rlog.resolve_file_path((query or {}).get('file', [''])[0])
+                except ValueError as err:
+                    raise APIError(400, str(err)) from err
+                except FileNotFoundError as err:
+                    raise APIError(404, str(err)) from err
+                data = fpath.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                self.send_header('Content-Disposition', f'attachment; filename="{fpath.name}"')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return True
+            if parts == ['api', 'manage', 'runtime-logs', 'config']:
+                if method == 'GET':
+                    self._send_json(200, rlog.get_config())
+                    return True
+                if method == 'PUT':
+                    if not isinstance(payload, dict) or 'retention_days' not in payload:
+                        raise APIError(400, '缺少 retention_days 参数')
+                    try:
+                        self._send_json(200, rlog.set_retention_days(payload['retention_days']))
+                    except ValueError as err:
+                        raise APIError(400, str(err)) from err
+                    return True
+            if parts == ['api', 'manage', 'runtime-logs', 'cleanup'] and method == 'POST':
+                self._send_json(200, rlog.cleanup_expired(force=True))
+                return True
+            raise APIError(405, '不支持的运行日志操作')
         if len(parts)==3 and parts[2]=='tasks' and method=='GET':
             self._send_json(200,{'tasks':self.context.tasks.recent()})
             return True

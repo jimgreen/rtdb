@@ -232,6 +232,10 @@ class TaskRegistry:
                 management.manager.record_operation(category='system', operation='取消后台任务', status='success',
                     http_status=200, method='POST', path='/api/manage/tasks/'+task['id']+'/cancel',
                     result={'completed_tables':task['completed_tables']})
+            else:
+                rlog = getattr(management.manager, 'runtime_log', None)
+                if rlog is not None:
+                    rlog.log('ERROR', 'task', 'task_failed', f"后台任务执行失败 id={task['id']} path={'/' + '/'.join(parts)}", exc=error)
         finally:
             try:
                 with task['lock']:
@@ -239,6 +243,9 @@ class TaskRegistry:
                     task['updated'] = time.monotonic(); task['cancellable'] = False
                     try: persist(task,True)
                     except Exception as error:
+                        rlog = getattr(management.manager, 'runtime_log', None)
+                        if rlog is not None:
+                            rlog.log('ERROR', 'task', 'task_persist_failed', f"后台任务结果持久化失败 id={task['id']}", exc=error)
                         task.update(status='interrupted',error_status=500,phase='任务结果持久化失败',
                             error=f'任务结果未能保存：{error}；操作可能已提交，请核查数据库，勿重复提交')
             finally:

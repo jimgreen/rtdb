@@ -571,6 +571,8 @@ class SQLiteManager:
         self.native = False
         self.read_only = False
         self.audit_log = OperationAuditLog(self.data_dir)
+        from .runtime_log import DailyRuntimeLogger
+        self.runtime_log = DailyRuntimeLogger(self.data_dir / 'logs', module='rtdb', env_prefix='RTDB')
         self._journal = self.schema_dir / '.sqlite-web-pending.json'
         self._runtime = SQLiteRuntime(self.data_dir, self.schema_dir)
         from .storage_maintenance import StorageMaintenance

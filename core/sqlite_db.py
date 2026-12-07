@@ -1405,6 +1405,8 @@ class _SQLiteWriterService:
                     self._commit(db, current)
                     current = []
         except BaseException as exc:
+            import logging
+            logging.getLogger('rtdb.sqlite_writer').exception('SQLite group-commit writer failed: %s', exc)
             self._failure = _writer_error(SQLiteWriteProcessError(
                 f'writer failed; pending outcomes unknown: {exc}'), unknown=True)
         finally:

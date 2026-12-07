@@ -8144,6 +8144,8 @@ class _FileMappedWriterService:
                     self._commit(db, current)
                     current = []
         except BaseException as exc:
+            import logging
+            logging.getLogger('rtdb.file_mapped_writer').exception('FileMapped group-commit writer failed: %s', exc)
             self._failure = _fm_writer_error(
                 FileMappedWriteProcessError(f"writer failed; pending outcomes unknown: {exc}"), unknown=True)
         finally:

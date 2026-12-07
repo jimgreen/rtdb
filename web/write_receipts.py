@@ -204,7 +204,10 @@ def recover_pending(manager):
                 ok, more = publish(scoped, recovery=True, return_more=True)
                 if not ok or not more:
                     break
-        except Exception: pass  # Inaccessible databases remain available for the repair UI.
+        except Exception as exc:
+            rlog = getattr(manager, 'runtime_log', None)
+            if rlog is not None:
+                rlog.log_throttled(f'receipts_recover:{filename}', 'WARNING', 'receipts', 'recover_failed', f'启动恢复审计回执失败：{filename}', cooldown_sec=60.0, exc=exc)
 
 
 class AuditDelivery:
@@ -290,6 +293,9 @@ class AuditDelivery:
                     gone=True;ok=True
                 else:
                     ok=False
+                    rlog = getattr(self.manager, 'runtime_log', None)
+                    if rlog is not None:
+                        rlog.log_throttled(f'receipts_api:{archival}:{filename}', 'WARNING', 'receipts', 'archive_failed' if archival else 'delivery_failed', f'审计回执{"归档" if archival else "投递"}失败 ({filename})', cooldown_sec=60.0, exc=error)
                     if archival:
                         archive_warning=f'回执压缩失败，将自动重试：{error}'
                         try:self.manager.record_operation(category='system',operation='压缩历史回执',status='failure',http_status=500,
@@ -297,6 +303,9 @@ class AuditDelivery:
                         except Exception:pass
             except Exception as error:
                 ok=False
+                rlog = getattr(self.manager, 'runtime_log', None)
+                if rlog is not None:
+                    rlog.log_throttled(f'receipts_err:{archival}:{filename}', 'ERROR', 'receipts', 'archive_error' if archival else 'delivery_error', f'审计回执{"归档" if archival else "投递"}异常 ({filename})', cooldown_sec=60.0, exc=error)
                 if archival:
                     archive_warning=f'回执压缩失败，将自动重试：{error}'
                     try:self.manager.record_operation(category='system',operation='压缩历史回执',status='failure',http_status=500,

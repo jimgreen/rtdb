@@ -549,8 +549,9 @@ class SampleTrendHistory:
                         loaded = json.loads(row[0])
                         self._settings = validate_settings(loaded, default_settings())
                         self._revision = str(row[1]) if row[1] else self._compute_revision(self._settings)
-                    except Exception:
+                    except Exception as exc:
                         LOG.warning('采样配置损坏，已回退至默认配置：%s', self.storage_path)
+                        self._log_runtime('WARNING', 'config_corrupt', f'采样配置损坏，已回退默认配置：{self.storage_path}', exc=exc)
                         self._settings = default_settings()
                         self._revision = self._compute_revision(self._settings)
                 else:
@@ -785,6 +786,16 @@ class SampleTrendHistory:
                     pass
                 self._counts_loaded = False
                 LOG.warning('写入采样样本失败 (%s): %s', self.db_key, error)
+                self._log_runtime('ERROR', 'sample_write_failed', f'写入采样样本失败 ({self.db_key})', exc=error, throttled=True)
+
+    def _log_runtime(self, level: str, event: str, message: str, *, exc: BaseException | None = None, throttled: bool = False) -> None:
+        rlog = getattr(self._manager, 'runtime_log', None)
+        if rlog is None:
+            return
+        if throttled:
+            rlog.log_throttled(f'sample_points:{self.db_key}:{event}', level, 'sampler', event, message, cooldown_sec=60.0, exc=exc)
+        else:
+            rlog.log(level, 'sampler', event, message, exc=exc)
 
     def _close_storage_locked(self) -> None:
         conn = self._conn
@@ -830,6 +841,7 @@ class SampleTrendHistory:
                     self._missing_db_streak += 1
                     if self._missing_db_streak >= _MISSING_DB_MAX_STREAK:
                         LOG.warning('源数据库文件连续 %d 次不存在，自动停止采样并关闭侧库：%s', self._missing_db_streak, self.db_key)
+                        self._log_runtime('WARNING', 'source_db_missing_stop', f'源数据库文件连续 {self._missing_db_streak} 次不存在，已自动停止采样并关闭侧库：{self.db_key}')
                         with self._lock:
                             self._closed = True
                             self._stop.set()
@@ -842,6 +854,7 @@ class SampleTrendHistory:
                         self._sample_items(due_items)
                     except Exception as error:
                         LOG.warning('后台定时采样异常 (%s): %s', self.db_key, error)
+                        self._log_runtime('ERROR', 'sample_loop_error', f'后台定时采样异常 ({self.db_key})', exc=error, throttled=True)
                 continue
 
             self._wakeup.wait(timeout=wait_seconds)
@@ -1001,6 +1014,7 @@ class SampleTrendHistory:
                 self._sample_items(added_items)
             except Exception as error:
                 LOG.warning('保存采样配置后即时采集失败 (%s): %s', self.db_key, error)
+                self._log_runtime('WARNING', 'initial_sample_failed', f'保存采样配置后即时采集失败 ({self.db_key})', exc=error)
         return self.get(0)
 
     def close(self) -> None:
