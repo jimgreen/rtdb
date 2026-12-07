@@ -97,9 +97,18 @@ window.rtdbSampleTrends = (function () {
     return String(n).padStart(2, "0");
   }
 
+  function normalizeEpochMs(ms) {
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    if (num >= 1e17) return Math.floor(num / 1e6);
+    if (num >= 1e14) return Math.floor(num / 1e3);
+    return Math.trunc(num);
+  }
+
   function formatDateTimeInput(ms) {
-    if (!Number.isFinite(ms)) return "";
-    const d = new Date(ms);
+    const norm = normalizeEpochMs(ms);
+    if (norm === null) return "";
+    const d = new Date(norm);
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   }
 
@@ -110,17 +119,19 @@ window.rtdbSampleTrends = (function () {
   }
 
   function formatTimeShort(ms, showDate = false) {
-    if (!Number.isFinite(ms)) return "—";
-    const d = new Date(ms);
+    const norm = normalizeEpochMs(ms);
+    if (norm === null) return "—";
+    const d = new Date(norm);
     const hms = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
     if (!showDate) return hms;
     return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hms}`;
   }
 
   function formatFullTime(ms) {
-    if (!Number.isFinite(ms)) return "—";
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    const norm = normalizeEpochMs(ms);
+    if (norm === null) return "—";
+    const d = new Date(norm);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
   }
 
   function formatNumber(value, kind) {
@@ -271,7 +282,7 @@ window.rtdbSampleTrends = (function () {
     }
   }
 
-  function applyServerPayload(payload, { incremental = false } = {}) {
+  function applyServerPayload(payload, { incremental = false, clientMidMs = Date.now() } = {}) {
     if (!payload || typeof payload !== "object") return;
     if (payload.settings) {
       state.settings = payload.settings;
@@ -281,7 +292,7 @@ window.rtdbSampleTrends = (function () {
       state.revision = payload.revision;
     }
     if (Number.isFinite(payload.server_time_ms)) {
-      state.serverOffsetMs = payload.server_time_ms - Date.now();
+      state.serverOffsetMs = Math.round(payload.server_time_ms - clientMidMs);
     }
     if (payload.point_counts && typeof payload.point_counts === "object") {
       state.pointCounts = payload.point_counts;
@@ -358,10 +369,12 @@ window.rtdbSampleTrends = (function () {
       const afterMs = configOnly
         ? 9999999999999
         : (incremental && state.historyLoaded ? state.lastSampleMs : 0);
+      const reqStart = Date.now();
       const payload = await apiFetch("/api/manage/sample-trends", {
         params: { after_ms: afterMs },
         signal: controller?.signal
       });
+      const clientMidMs = Math.round((reqStart + Date.now()) / 2);
       if (seq !== state.syncSeq || targetDb !== state.database || targetWs !== state.workspace) return;
       if (configOnly) {
         // 仅同步配置与最新修订号，不覆盖尚未加载的历史样本。
@@ -370,10 +383,10 @@ window.rtdbSampleTrends = (function () {
           rebuildSeriesMap();
         }
         if (payload.revision !== undefined) state.revision = payload.revision;
-        if (Number.isFinite(payload.server_time_ms)) state.serverOffsetMs = payload.server_time_ms - Date.now();
+        if (Number.isFinite(payload.server_time_ms)) state.serverOffsetMs = Math.round(payload.server_time_ms - clientMidMs);
         state.error = "";
       } else {
-        applyServerPayload(payload, { incremental: incremental && state.historyLoaded });
+        applyServerPayload(payload, { incremental: incremental && state.historyLoaded, clientMidMs });
         state.historyLoaded = true;
       }
       state.chartCache = null;
@@ -871,7 +884,8 @@ window.rtdbSampleTrends = (function () {
         return { startMs: fromMs, endMs: untilMs };
       }
     }
-    return { startMs: nowMs - winMs, endMs: nowMs };
+    const anchorMs = state.lastSampleMs > nowMs ? state.lastSampleMs : nowMs;
+    return { startMs: anchorMs - winMs, endMs: anchorMs };
   }
 
   function alignedSamples(startMs, endMs) {
