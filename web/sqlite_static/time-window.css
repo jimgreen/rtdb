@@ -1,0 +1,180 @@
+/* 统一曲线时间窗口胶囊条（当分/当时/当日/当月/当年 + 左移/切中/右移 + 指定时刻选择器） */
+.scada-tw-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.scada-tw-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color, var(--line, var(--border, #cbd5e1)));
+  background: var(--bg-subtle, var(--surface-alt, rgba(148, 163, 184, 0.12)));
+  gap: 2px;
+}
+
+.scada-tw-btn {
+  appearance: none;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--text-secondary, var(--muted, #475569)) !important;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  min-height: 22px !important;
+  height: 22px;
+  padding: 0 9px !important;
+  margin: 0 !important;
+  border-radius: 999px !important;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.scada-tw-btn:hover {
+  color: var(--text-primary, var(--ink, #0f172a)) !important;
+  background: rgba(148, 163, 184, 0.18) !important;
+}
+
+.scada-tw-btn.is-active {
+  background: var(--accent, var(--primary, #2563eb)) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
+}
+
+.scada-tw-step {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px !important;
+  min-width: 24px;
+  min-height: 24px !important;
+  height: 24px;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 1px solid var(--border-color, var(--line, var(--border, #cbd5e1))) !important;
+  border-radius: 999px !important;
+  background: var(--bg-surface, var(--surface, transparent)) !important;
+  color: var(--text-primary, var(--ink, inherit)) !important;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.scada-tw-step:hover {
+  background: rgba(148, 163, 184, 0.18) !important;
+  border-color: var(--accent, var(--primary, #2563eb)) !important;
+}
+
+.scada-tw-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scada-tw-picker-wrap input,
+.scada-tw-picker-wrap select {
+  min-height: 26px !important;
+  height: 26px;
+  padding: 0 6px !important;
+  margin: 0 !important;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 6px !important;
+  border: 1px solid var(--border-color, var(--line, var(--border, #cbd5e1))) !important;
+  background: var(--bg-surface, var(--surface, #ffffff)) !important;
+  color: var(--text-primary, var(--ink, #0f172a)) !important;
+}
+
+.scada-tw-picker-wrap input[type="datetime-local"] {
+  width: 158px;
+}
+
+.scada-tw-picker-wrap input[type="date"] {
+  width: 120px;
+}
+
+.scada-tw-picker-wrap input[type="month"] {
+  width: 122px;
+}
+
+.scada-tw-picker-wrap select.scada-tw-hour-sel {
+  width: 68px;
+}
+
+.scada-tw-picker-wrap select.scada-tw-year-sel {
+  width: 78px;
+}
+
+.scada-tw-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  cursor: pointer;
+}
+
+.scada-tw-pin-badge[hidden] {
+  display: none !important;
+}
+
+:root[data-color-scheme="dark"] .scada-tw-btn,
+:root[data-theme*="dark"] .scada-tw-btn,
+:root[data-theme*="ocean"] .scada-tw-btn,
+:root[data-theme*="nord"] .scada-tw-btn,
+:root[data-theme*="amber"] .scada-tw-btn,
+:root[data-theme*="glass"] .scada-tw-btn,
+:root[data-theme*="sci-fi"] .scada-tw-btn,
+:root[data-theme*="aurora"] .scada-tw-btn {
+  color: #cbd5e1 !important;
+}
+
+:root[data-color-scheme="dark"] .scada-tw-picker-wrap input,
+:root[data-color-scheme="dark"] .scada-tw-picker-wrap select,
+:root[data-theme*="dark"] .scada-tw-picker-wrap input,
+:root[data-theme*="dark"] .scada-tw-picker-wrap select,
+:root[data-theme*="ocean"] .scada-tw-picker-wrap input,
+:root[data-theme*="ocean"] .scada-tw-picker-wrap select,
+:root[data-theme*="nord"] .scada-tw-picker-wrap input,
+:root[data-theme*="nord"] .scada-tw-picker-wrap select,
+:root[data-theme*="amber"] .scada-tw-picker-wrap input,
+:root[data-theme*="amber"] .scada-tw-picker-wrap select,
+:root[data-theme*="glass"] .scada-tw-picker-wrap input,
+:root[data-theme*="glass"] .scada-tw-picker-wrap select,
+:root[data-theme*="sci-fi"] .scada-tw-picker-wrap input,
+:root[data-theme*="sci-fi"] .scada-tw-picker-wrap select,
+:root[data-theme*="aurora"] .scada-tw-picker-wrap input,
+:root[data-theme*="aurora"] .scada-tw-picker-wrap select {
+  background: rgba(15, 23, 42, 0.72) !important;
+  color: #f1f5f9 !important;
+  border-color: rgba(148, 163, 184, 0.35) !important;
+  color-scheme: dark;
+}
+
+:root[data-color-scheme="dark"] .scada-tw-pin-badge,
+:root[data-theme*="dark"] .scada-tw-pin-badge,
+:root[data-theme*="ocean"] .scada-tw-pin-badge,
+:root[data-theme*="nord"] .scada-tw-pin-badge,
+:root[data-theme*="amber"] .scada-tw-pin-badge,
+:root[data-theme*="glass"] .scada-tw-pin-badge,
+:root[data-theme*="sci-fi"] .scada-tw-pin-badge,
+:root[data-theme*="aurora"] .scada-tw-pin-badge {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.38);
+}

@@ -727,6 +727,8 @@
       a { color: #1d4ed8; text-decoration: none; }
     }
   </style>
+  <link rel="stylesheet" href="/static/file-export.css">
+  <script defer src="/static/file-export.js"></script>
 </head>
 <body>
   <header class="doc-topbar">
@@ -746,11 +748,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
         <span>返回管理终端</span>
       </a>
-      <a id="btn-download-html" class="doc-btn" href="/manual/download?format=html" download="RTDB软件说明书.html">
+      <a id="btn-download-html" class="doc-btn" href="/manual/download?format=html" download="RTDB软件说明书.html" data-export-file data-export-title="导出 RTDB 软件说明书 (HTML)" data-export-filename="RTDB软件说明书.html" data-export-mime="text/html;charset=utf-8">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>下载 HTML</span>
       </a>
-      <a id="btn-download-pdf" class="doc-btn primary" href="/manual/download?format=pdf" download="RTDB软件说明书.pdf">
+      <a id="btn-download-pdf" class="doc-btn primary" href="/manual/download?format=pdf" download="RTDB软件说明书.pdf" data-export-file data-export-title="导出 RTDB 软件说明书 (A4 PDF)" data-export-filename="RTDB软件说明书.pdf" data-export-mime="application/pdf">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
         <span>下载 A4 PDF</span>
       </a>

@@ -500,31 +500,48 @@ window.rtdbSampleTrends = (function () {
     // 采样周期与后台留存点数已调整为各采样点行内独立定义
   }
 
+  let stTimeWindow = null;
+
+  function ensureStTimeWindow() {
+    if (stTimeWindow || !window.ScadaTimeWindow) return stTimeWindow;
+    const host = el("st-time-window");
+    if (!host) return null;
+    stTimeWindow = window.ScadaTimeWindow.create({
+      unit: "hour",
+      panMode: "left",
+      getNow: () => Date.now() + state.serverOffsetMs,
+      onChange: (twState, range) => {
+        const next = clone(state.settings);
+        next.view.tw_unit = twState.unit;
+        next.view.tw_pan_mode = twState.panMode;
+        next.view.tw_pinned_ms = twState.pinnedMs;
+        next.view.range_mode = Number.isFinite(twState.pinnedMs) ? "fixed" : "rolling";
+        next.view.window_minutes = Math.max(1, Math.round(range.span / 60000));
+        next.view.from = formatDateTimeInput(range.start);
+        next.view.until = formatDateTimeInput(range.end);
+        state.customZoomBounds = null;
+        void saveSettings(next, { silent: true });
+      },
+    });
+    host.replaceChildren(stTimeWindow.el);
+    return stTimeWindow;
+  }
+
   function syncViewControls() {
     const view = state.settings.view || defaultSettings().view;
-    const modeEl = el("st-range-mode");
-    const winEl = el("st-window-minutes");
-    const stepEl = el("st-step-seconds");
-    const fromWrap = el("st-fixed-range-wrap");
-    const fromEl = el("st-range-from");
-    const untilEl = el("st-range-until");
-
-    if (modeEl && document.activeElement !== modeEl) modeEl.value = view.range_mode || "rolling";
-    if (winEl) {
-      const mins = String(view.window_minutes || 15);
-      if (![...winEl.options].some((o) => o.value === mins)) {
-        const opt = document.createElement("option");
-        opt.value = mins;
-        opt.textContent = `${mins} min`;
-        winEl.appendChild(opt);
-      }
-      if (document.activeElement !== winEl) winEl.value = mins;
-      winEl.closest("label").hidden = view.range_mode === "fixed";
+    const tw = ensureStTimeWindow();
+    if (tw) {
+      const fallbackUnit = window.ScadaTimeWindow
+        ? window.ScadaTimeWindow.unitFromMinutes(view.window_minutes || 60)
+        : "hour";
+      tw.setState({
+        unit: view.tw_unit || fallbackUnit,
+        panMode: view.tw_pan_mode || "left",
+        pinnedMs: Number.isFinite(view.tw_pinned_ms) ? view.tw_pinned_ms : null,
+      }, { silent: true });
     }
+    const stepEl = el("st-step-seconds");
     if (stepEl && document.activeElement !== stepEl) stepEl.value = String(view.step_seconds || 0);
-    if (fromWrap) fromWrap.hidden = view.range_mode !== "fixed";
-    if (fromEl && document.activeElement !== fromEl) fromEl.value = view.from || "";
-    if (untilEl && document.activeElement !== untilEl) untilEl.value = view.until || "";
   }
 
   function syncSelectOptions(selectEl, values, formatter, currentVal) {
@@ -874,8 +891,16 @@ window.rtdbSampleTrends = (function () {
 
   /* ==================== 时间窗口与采样对齐 ==================== */
   function computeTimeBounds() {
+    if (state.customZoomBounds) return state.customZoomBounds;
     const view = state.settings.view || defaultSettings().view;
     const nowMs = Date.now() + state.serverOffsetMs;
+    const tw = ensureStTimeWindow();
+    if (tw) {
+      const st = tw.getState();
+      const anchorNow = !Number.isFinite(st.pinnedMs) && state.lastSampleMs > nowMs ? state.lastSampleMs : nowMs;
+      const r = tw.getRange(anchorNow);
+      return { startMs: r.start, endMs: r.end };
+    }
     const winMs = Math.max(1, view.window_minutes || 15) * 60 * 1000;
     if (view.range_mode === "fixed") {
       const fromMs = parseDateTimeInput(view.from);
@@ -1091,7 +1116,14 @@ window.rtdbSampleTrends = (function () {
     ctx.restore();
 
     if (tooltipLines) {
-      showTooltip(tooltipLines, state.hover.x > padLeft + plotW * 0.55);
+      showTooltip(tooltipLines, {
+        x: state.hover.x,
+        y: state.hover.y,
+        left: padLeft,
+        right: padLeft + plotW,
+        top: padTop,
+        bottom: padTop + plotH,
+      });
     } else {
       hideTooltip();
     }
@@ -1561,12 +1593,28 @@ window.rtdbSampleTrends = (function () {
     return Math.abs(best.t - targetMs) <= Math.max(maxDistMs, 30000) ? best : null;
   }
 
-  function showTooltip(lines, alignLeft) {
+  function showTooltip(lines, anchor) {
     const tip = el("st-chart-tooltip");
     if (!tip) return;
     tip.textContent = lines.join("\n");
-    tip.classList.toggle("is-left", Boolean(alignLeft));
+    tip.classList.remove("is-left");
+    tip.style.right = "auto";
     tip.hidden = false;
+    if (anchor && typeof anchor === "object" && Number.isFinite(anchor.x)) {
+      const gap = 12;
+      const tipW = tip.offsetWidth || 160;
+      const tipH = tip.offsetHeight || 42;
+      const minX = (anchor.left ?? 0) + 4;
+      const maxX = Math.max(minX, (anchor.right ?? tip.parentElement?.clientWidth ?? 400) - tipW - 4);
+      let tipLeft = anchor.x + gap;
+      if (tipLeft + tipW > (anchor.right ?? 400) - 4) tipLeft = anchor.x - gap - tipW;
+      tipLeft = Math.max(minX, Math.min(maxX, tipLeft));
+      const minY = (anchor.top ?? 0) + 4;
+      const maxY = Math.max(minY, (anchor.bottom ?? tip.parentElement?.clientHeight ?? 240) - tipH - 4);
+      const tipTop = Math.max(minY, Math.min(maxY, Math.round((anchor.y ?? minY) - tipH / 2)));
+      tip.style.left = Math.round(tipLeft) + "px";
+      tip.style.top = Math.round(tipTop) + "px";
+    }
   }
 
   function hideTooltip() {
@@ -1576,56 +1624,50 @@ window.rtdbSampleTrends = (function () {
 
   /* ==================== 缩放、重置与 CSV 导出 ==================== */
   function zoomWindow(factor) {
-    const next = clone(state.settings);
-    const view = next.view;
-    if (view.range_mode === "fixed") {
-      const { startMs, endMs } = computeTimeBounds();
-      const center = (startMs + endMs) / 2;
-      const half = Math.max(30000, Math.min(12 * 3600 * 1000, ((endMs - startMs) / 2) * factor));
-      view.from = formatDateTimeInput(center - half);
-      view.until = formatDateTimeInput(center + half);
-    } else {
-      const cur = view.window_minutes || 15;
-      const nextMin = Math.max(1, Math.min(1440, Math.round(cur * factor)));
-      view.window_minutes = nextMin;
-    }
-    state.settings = next;
-    syncViewControls();
+    const { startMs, endMs } = computeTimeBounds();
+    const center = (startMs + endMs) / 2;
+    const half = Math.max(30000, Math.min(183 * 86400000, ((endMs - startMs) / 2) * factor));
+    state.customZoomBounds = { startMs: Math.round(center - half), endMs: Math.round(center + half) };
     renderStatus();
     drawChart();
-    const targetDb = state.database;
-    const targetWs = state.workspace;
-    clearTimeout(state.wheelTimer);
-    state.wheelTimer = setTimeout(() => {
-      state.wheelTimer = null;
-      if (targetDb !== state.database || targetWs !== state.workspace || !state.database) return;
-      void saveSettings(state.settings, { silent: true }).catch(() => {});
-    }, 350);
   }
 
   function resetView() {
+    state.customZoomBounds = null;
     const next = clone(state.settings);
     next.view.range_mode = "rolling";
-    next.view.window_minutes = 15;
+    next.view.tw_unit = "hour";
+    next.view.tw_pan_mode = "left";
+    next.view.tw_pinned_ms = null;
+    next.view.window_minutes = 60;
     next.view.step_seconds = 0;
     next.view.from = "";
     next.view.until = "";
     next.view.axes.left.auto = true;
     next.view.axes.right.auto = true;
     state.focusedKey = null;
+    if (stTimeWindow) stTimeWindow.setState({ unit: "hour", panMode: "left", pinnedMs: null }, { silent: true });
     void saveSettings(next, { silent: true });
   }
 
-  function exportPng() {
+  async function exportPng() {
     const canvas = el("st-canvas");
     if (!canvas || !canvas.width || !canvas.height) {
       if (state.host?.notice) state.host.notice(tr("st.noDataExport", null, "暂无采样点可导出"), true);
       return;
     }
+    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
+    const filename = `${dbStem}_sample_trends_${Date.now()}.png`;
+    if (typeof window.scadaExportFile === "function") {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (blob) {
+        await window.scadaExportFile({ title: "导出采样曲线图片", filename, blob, mimeType: "image/png" });
+        return;
+      }
+    }
     const a = document.createElement("a");
     a.href = canvas.toDataURL("image/png");
-    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
-    a.download = `${dbStem}_sample_trends_${Date.now()}.png`;
+    a.download = filename;
     a.click();
   }
 
@@ -1642,12 +1684,18 @@ window.rtdbSampleTrends = (function () {
       series: clone(series),
       view: clone(state.settings.view || defaultSettings().view)
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const text = JSON.stringify(payload, null, 2);
+    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
+    const filename = `${dbStem}_sample_plan.json`;
+    if (typeof window.scadaExportFile === "function") {
+      void window.scadaExportFile({ title: "导出采样方案 JSON", filename, content: text, mimeType: "application/json;charset=utf-8" });
+      return;
+    }
+    const blob = new Blob([text], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
-    a.download = `${dbStem}_sample_plan.json`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -1735,12 +1783,18 @@ window.rtdbSampleTrends = (function () {
       }
       rows.push(cols.map(escapeCsv).join(","));
     }
-    const blob = new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const text = "\uFEFF" + rows.join("\r\n");
+    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
+    const filename = `${dbStem}_sample_trends_${Date.now()}.csv`;
+    if (typeof window.scadaExportFile === "function") {
+      void window.scadaExportFile({ title: "导出采样曲线 CSV", filename, content: text, mimeType: "text/csv;charset=utf-8" });
+      return;
+    }
+    const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const dbStem = (state.database || "rtdb").replace(/\.[^.]+$/, "");
-    a.download = `${dbStem}_sample_trends_${Date.now()}.csv`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -2313,46 +2367,13 @@ window.rtdbSampleTrends = (function () {
       }
     });
 
-    // 曲线板工具栏：区间模式、窗口时长、对齐步长、起止时间
-    el("st-range-mode")?.addEventListener("change", (e) => {
-      const next = clone(state.settings);
-      next.view.range_mode = e.target.value;
-      if (next.view.range_mode === "fixed" && (!next.view.from || !next.view.until)) {
-        const nowMs = Date.now() + state.serverOffsetMs;
-        const winMs = (next.view.window_minutes || 15) * 60 * 1000;
-        next.view.from = formatDateTimeInput(nowMs - winMs);
-        next.view.until = formatDateTimeInput(nowMs);
-      }
-      void saveSettings(next, { silent: true });
-    });
-
-    el("st-window-minutes")?.addEventListener("change", (e) => {
-      const next = clone(state.settings);
-      next.view.window_minutes = Math.max(1, Math.min(1440, Number(e.target.value) || 15));
-      void saveSettings(next, { silent: true });
-    });
-
+    // 曲线板工具栏：统一时间窗口胶囊 + 对齐步长
+    ensureStTimeWindow();
     el("st-step-seconds")?.addEventListener("change", (e) => {
       const next = clone(state.settings);
       next.view.step_seconds = Number(e.target.value) || 0;
       void saveSettings(next, { silent: true });
     });
-
-    const commitFixedRange = () => {
-      const fromVal = el("st-range-from")?.value || "";
-      const untilVal = el("st-range-until")?.value || "";
-      const fromMs = parseDateTimeInput(fromVal);
-      const untilMs = parseDateTimeInput(untilVal);
-      if (fromMs !== null && untilMs !== null && untilMs > fromMs) {
-        const next = clone(state.settings);
-        next.view.range_mode = "fixed";
-        next.view.from = fromVal;
-        next.view.until = untilVal;
-        void saveSettings(next, { silent: true });
-      }
-    };
-    el("st-range-from")?.addEventListener("change", commitFixedRange);
-    el("st-range-until")?.addEventListener("change", commitFixedRange);
 
     el("st-zoom-in")?.addEventListener("click", () => zoomWindow(0.5));
     el("st-zoom-out")?.addEventListener("click", () => zoomWindow(2.0));

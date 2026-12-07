@@ -52,6 +52,7 @@ const databaseSnapshots = {
       const link=node('a','下载','secondary small');
       link.href=workspaceUrl(`/api/manage/database-snapshots/${item.id}/download?database=${encodeURIComponent(item.database)}`);
       link.download=item.filename;link.title='下载已生成的 SQLite 快照（支持 HTTP Range）';
+      link.dataset.exportFile='1';link.dataset.exportTitle='导出数据库快照';link.dataset.exportFilename=item.filename;
       const select=node('button','选为恢复源','secondary small');select.type='button';
       select.onclick=()=>{
         this.selected=item;el('snapshot-restore').disabled=false;

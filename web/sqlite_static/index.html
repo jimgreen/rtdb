@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RTDB 管理终端</title><link rel="stylesheet" href="/static/app.css">
+  <title>RTDB 管理终端</title><link rel="stylesheet" href="/static/app.css"><link rel="stylesheet" href="/static/file-export.css"><link rel="stylesheet" href="/static/time-window.css?v=1">
 </head>
 <body>
   <header class="topbar">
@@ -260,14 +260,8 @@
         <section id="tab-sample" class="bottom-tab-panel sample-chart-panel" role="tabpanel" aria-labelledby="nav-sample" hidden>
           <div class="st-toolbar st-bottom-toolbar">
             <div class="st-toolbar-group">
-              <label title="时间区间模式"><span class="icon-label-glyph"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg></span><select id="st-range-mode" aria-label="时间区间模式"><option value="rolling" data-i18n="st.modeRolling">跟随当前</option><option value="fixed" data-i18n="st.modeFixed">固定起止</option></select></label>
-              <label title="显示时间窗口"><span class="icon-label-glyph"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span><select id="st-window-minutes" aria-label="显示窗口"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="180">3 h</option><option value="360">6 h</option><option value="720">12 h</option><option value="1440">24 h</option></select></label>
+              <div id="st-time-window" class="st-time-window"></div>
               <label title="对齐步长"><span class="icon-label-glyph"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="6" y1="8" x2="6" y2="16"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="18" y1="8" x2="18" y2="16"/></svg></span><select id="st-step-seconds" aria-label="对齐步长"><option value="0" data-i18n="st.stepAuto">自动</option><option value="5">5s</option><option value="15">15s</option><option value="30">30s</option><option value="60">60s</option></select></label>
-              <span id="st-fixed-range-wrap" class="st-fixed-range-wrap" hidden>
-                <input id="st-range-from" type="datetime-local" step="1" aria-label="开始时间">
-                <span>~</span>
-                <input id="st-range-until" type="datetime-local" step="1" aria-label="结束时间">
-              </span>
             </div>
             <div class="st-status-bar">
               <span id="st-range-text" class="st-range-text">—</span>
@@ -781,9 +775,11 @@
   <script src="/static/drafts.js"></script>
   <script src="/static/virtual_grid.js"></script>
   <script src="/static/schema_tools.js"></script>
+  <script src="/static/time-window.js?v=1"></script>
   <script src="/static/sample_trends.js"></script>
   <script src="/static/ops_center.js"></script>
   <script src="/static/ai_assistant.js"></script>
+  <script src="/static/file-export.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

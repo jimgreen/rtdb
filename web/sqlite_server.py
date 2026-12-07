@@ -26,6 +26,13 @@ from .ai_assistant import AIAssistantService, handle_ai_http_request
 from .errors import APIError
 from .audit import status_for_exception
 from .efile_workspace import EFileSessionStore
+from .file_export import (
+    ExportError,
+    MAX_EXPORT_BODY_BYTES,
+    create_export_dir,
+    list_export_dirs,
+    save_export_file,
+)
 from .manual_docs import serve_manual_response
 from .mcp_server import RTDBMCPServer, handle_mcp_http_delete, handle_mcp_http_get, handle_mcp_http_post
 from .sqlite_service import SQLiteManager, browser_value
@@ -277,7 +284,9 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         try:
-            if isinstance(exc, APIError):
+            if isinstance(exc, ExportError):
+                self._send_json(exc.status, {'error': {'code': exc.code, 'message': exc.message}})
+            elif isinstance(exc, APIError):
                 self._send_json(exc.status, {'error': exc.message, 'details': exc.details})
             elif isinstance(exc, SQLiteBusyError):
                 self._send_json(503, {'error': '数据库繁忙，请稍后重试'})
@@ -321,7 +330,7 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         return parsed.path, [unquote(part) for part in parsed.path.split('/') if part], parse_qs(parsed.query, keep_blank_values=True)
 
-    def _body(self, *, optional=False):
+    def _body(self, *, optional=False, max_bytes=None):
         if self.headers.get('Transfer-Encoding') is not None:
             self.close_connection = True
             raise APIError(501, '不支持 Transfer-Encoding，请提供 Content-Length')
@@ -341,8 +350,9 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             return {}
         if self.headers.get_content_type() != 'application/json':
             raise APIError(415, '请使用 application/json')
-        if length > MAX_BODY:
-            raise APIError(413, '请求体超过 32 MiB')
+        limit = MAX_BODY if max_bytes is None else max_bytes
+        if length > limit:
+            raise APIError(413, f'请求体超过 {limit // (1024 * 1024)} MiB')
         old_timeout = self.connection.gettimeout()
         try:
             self.connection.settimeout(30)
@@ -437,6 +447,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
                 self._static('index.html'); return
             if path.startswith('/static/'):
                 self._static(unquote(path.removeprefix('/static/'))); return
+            if parts == ['api', 'export', 'dirs']:
+                self._send_json(200, list_export_dirs(self.server.workspaces.root, query.get('dir', [''])[0])); return
             if parts == ['api', 'health']:
                 self._send_json(200, self._recorded('GET', parts, None,
                     lambda: {'ok': True, 'service': 'rtdb-sqlite', **self.manager.info()}, skip_success_audit=True)); return
@@ -483,6 +495,23 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
             if path in ('/mcp', '/api/mcp') and hasattr(self.server, 'mcp_server'):
                 handle_mcp_http_post(self, self.server.mcp_server); return
             if handle_ai_http_request(self, 'POST', parts):
+                return
+            if parts == ['api', 'export', 'mkdir']:
+                payload = self._body()
+                self._send_json(201, create_export_dir(self.server.workspaces.root, payload.get('dir', ''), payload.get('name', ''))); return
+            if parts == ['api', 'export', 'save']:
+                payload = self._body(max_bytes=MAX_EXPORT_BODY_BYTES)
+                self._send_json(
+                    200,
+                    save_export_file(
+                        self.server.workspaces.root,
+                        rel_dir=payload.get('dir', ''),
+                        filename=payload.get('filename', ''),
+                        content=payload.get('content', ''),
+                        encoding=payload.get('encoding', 'utf-8'),
+                        overwrite=bool(payload.get('overwrite', False)),
+                    ),
+                )
                 return
             payload = self._body()
             if self._manage('POST', parts, query=query, payload=payload):

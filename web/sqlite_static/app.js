@@ -922,6 +922,10 @@ async function createDatabaseFile() {
   notice(`已新建服务端数据库文件：${result.filename}`); log(`新建数据库文件：${result.filename}`);
 }
 function download(text, filename, mime = "text/plain;charset=utf-8") {
+  if (typeof window.scadaExportFile === "function") {
+    void window.scadaExportFile({ title: "导出文件", filename, content: String(text ?? ""), mimeType: mime });
+    return;
+  }
   const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const anchor = node("a"); anchor.href = url; anchor.download = filename; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
@@ -1984,7 +1988,12 @@ function base64ToUint8Array(b64) {
   return bytes;
 }
 function downloadBytes(bytes, filename, mime = "application/octet-stream") {
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const blob = new Blob([bytes], { type: mime });
+  if (typeof window.scadaExportFile === "function") {
+    void window.scadaExportFile({ title: "导出文件", filename, blob, mimeType: mime });
+    return;
+  }
+  const url = URL.createObjectURL(blob);
   const anchor = node("a"); anchor.href = url; anchor.download = filename; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
@@ -7138,7 +7147,20 @@ el("chart").addEventListener("keydown", (event) => {
   event.preventDefault(); const last = state.chartFrame.labels.length - 1, current = state.chartCursor.index < 0 ? 0 : state.chartCursor.index;
   state.chartCursor.index = event.key === "Home" ? 0 : event.key === "End" ? last : Math.max(0, Math.min(last, current + (event.key === "ArrowLeft" ? -1 : 1))); state.chartCursor.pinned = true; drawChart();
 });
-el("save-chart").onclick = () => run(() => { drawChart(); if (el("chart").hidden) throw new Error("没有可导出的曲线"); const anchor = node("a"); anchor.href = el("chart").toDataURL("image/png"); anchor.download = `${state.table}-chart.png`; anchor.click(); });
+el("save-chart").onclick = () => run(async () => {
+  drawChart();
+  const canvas = el("chart");
+  if (canvas.hidden) throw new Error("没有可导出的曲线");
+  const filename = `${state.table}-chart.png`;
+  if (typeof window.scadaExportFile === "function") {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (blob) {
+      await window.scadaExportFile({ title: "导出曲线图片", filename, blob, mimeType: "image/png" });
+      return;
+    }
+  }
+  const anchor = node("a"); anchor.href = canvas.toDataURL("image/png"); anchor.download = filename; anchor.click();
+});
 const queryAuditLogsFromControls = () => run(async () => {
   state.logQuery = { ...state.logQuery, date: el("log-date").value, keyword: el("log-keyword").value.trim(),
     category: el("log-category").value, status: el("log-status").value,
