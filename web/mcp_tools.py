@@ -16,6 +16,7 @@ from core.sqlite_db import SQLiteBusyError
 from .audit import status_for_exception
 from .errors import APIError
 from .management import SQLiteManagement
+from .runtime_log import DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS
 from .schema_operations import preview as preview_schema_change, query_plan
 from .sqlite_service import browser_value, fingerprint
 
@@ -384,7 +385,7 @@ class RTDBMCPToolset:
         raise APIError(404, f"未知的 Prompt: {name}")
 
     # =========================================================================
-    # 25 个 RTDB 核心工具实现
+    # 29 个 RTDB 核心工具实现
     # =========================================================================
 
     def _register(self, spec: dict[str, Any]) -> None:
@@ -626,20 +627,24 @@ class RTDBMCPToolset:
         ))
         self._register(_tool_spec(
             "rtdb_edit_cells",
-            "单事务批量修改指定记录的单元格字段和/或追加新行（通过 key 与 version 乐观锁防止并发覆盖）。",
+            "单事务批量修改指定记录的单元格字段和/或追加新行（支持 key/version/stable_version、字段级原值 base_values 与 force 覆盖，避免高频刷新表陷入 409 死循环）。",
             {
                 "workspace": _WS_PROP,
                 "database": _DB_PROP,
                 "table": _TABLE_PROP,
                 "edits": {
                     "type": "array",
-                    "description": "待修改项数组，每项形如 {key: [...], version: '...', values: {field: new_val}}。",
+                    "description": "待修改项数组，每项形如 {key: [...], version: '...', stable_version?: '...', values: {field: new_val}, base_values?: {field: old_val}, force?: false}（也兼容 ref 嵌套写法）。",
                     "items": {"type": "object"},
                 },
                 "creates": {
                     "type": "array",
                     "description": "可选随同提交的新增记录数组。",
                     "items": {"type": "object"},
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "可选：设为 true 时整批跳过乐观锁版本冲突校验（用于高频实时刷新表强制保存）。",
                 },
             },
             required=["database", "table"],
@@ -648,15 +653,19 @@ class RTDBMCPToolset:
         ))
         self._register(_tool_spec(
             "rtdb_delete_rows",
-            "按主键与行版本精准批量删除指定记录（单事务，存在版本冲突整批回滚）。",
+            "按主键与行版本精准批量删除指定记录（单事务，存在版本冲突整批回滚；可选 force 跳过版本校验）。",
             {
                 "workspace": _WS_PROP,
                 "database": _DB_PROP,
                 "table": _TABLE_PROP,
                 "records": {
                     "type": "array",
-                    "description": "待删除记录引用数组，每项形如 {key: [...], version: '...'}（由 rtdb_query_rows 获取）。",
+                    "description": "待删除记录引用数组，每项形如 {key: [...], version: '...', force?: false}（由 rtdb_query_rows 获取）。",
                     "items": {"type": "object"},
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "可选：设为 true 时整批跳过版本冲突校验。",
                 },
             },
             required=["database", "table", "records"],
@@ -764,6 +773,62 @@ class RTDBMCPToolset:
             read_only=True,
             idempotent=True,
             handler=self._t_ops_overview,
+        ))
+
+        # ---- 7. 按天滚动运行日志文件管理（复用 web/runtime_log.py） ----
+        self._register(_tool_spec(
+            "rtdb_list_runtime_log_files",
+            "列出 RTDB 按天滚动运行日志文件清单（支持按日期与文件名关键字过滤，返回可用日期、文件数与占用字节数）。",
+            {
+                "workspace": _WS_PROP,
+                "date": {"type": "string", "description": "可选自然日过滤（YYYY-MM-DD）。"},
+                "filename": {"type": "string", "description": "可选日志文件名关键字过滤。"},
+            },
+            read_only=True,
+            idempotent=True,
+            handler=self._t_list_runtime_log_files,
+        ))
+        self._register(_tool_spec(
+            "rtdb_query_runtime_logs",
+            "按日期、文件名、关键字、级别（INFO/WARNING/ERROR）与条数上限查询 RTDB 按天运行日志内容。",
+            {
+                "workspace": _WS_PROP,
+                "date": {"type": "string", "description": "可选自然日过滤（YYYY-MM-DD）。"},
+                "filename": {"type": "string", "description": "可选指定日志文件名（如 rtdb-runtime-20261207.log）或名称关键字。"},
+                "keyword": {"type": "string", "description": "可选正文关键词过滤（不区分大小写）。"},
+                "level": {"type": "string", "enum": ["", "DEBUG", "INFO", "WARNING", "ERROR"], "description": "可选日志级别过滤。"},
+                "log_type": {"type": "string", "description": "可选日志分类过滤（如 system / write / task）。"},
+                "limit": {"type": "integer", "description": "最多返回行数（1–2000，默认 200）。", "minimum": 1, "maximum": 2000},
+                "order": {"type": "string", "enum": ["desc", "asc"], "description": "返回顺序：desc（最新优先，默认）或 asc。"},
+            },
+            read_only=True,
+            idempotent=True,
+            handler=self._t_query_runtime_logs,
+        ))
+        self._register(_tool_spec(
+            "rtdb_get_runtime_log_policy",
+            "获取 RTDB 运行日志保留策略与磁盘占用摘要（保留天数、日志目录、文件数与总字节数）。",
+            {
+                "workspace": _WS_PROP,
+            },
+            read_only=True,
+            idempotent=True,
+            handler=self._t_get_runtime_log_policy,
+        ))
+        self._register(_tool_spec(
+            "rtdb_set_runtime_log_retention",
+            "设置 RTDB 运行日志保留天数（1–3650 天，默认 90）并立即清理过期日志文件。",
+            {
+                "workspace": _WS_PROP,
+                "retention_days": {
+                    "type": "integer",
+                    "description": "保留天数（1–3650 整数，默认 90）。",
+                    "minimum": MIN_RETENTION_DAYS,
+                    "maximum": MAX_RETENTION_DAYS,
+                },
+            },
+            read_only=False,
+            handler=self._t_set_runtime_log_retention,
         ))
 
     def call_tool_safe_sql_check(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1087,20 +1152,35 @@ class RTDBMCPToolset:
         creates = args.get("creates") if isinstance(args.get("creates"), list) else []
         if not raw_edits and not creates:
             raise APIError(400, "请至少提供 edits 或 creates 之一")
-        # 兼容扁平 {key, version, values} 与标准 {ref: {key, version}, values} 两种写法
+        # 兼容扁平 {key, version, stable_version, values, base_values, force} 与标准 {ref: {...}, values, ...} 两种写法
         changes = []
         for item in raw_edits:
             if not isinstance(item, dict):
                 raise APIError(400, "edits 中每项必须是对象")
-            ref = item.get("ref") if isinstance(item.get("ref"), dict) else {
-                "key": item.get("key"),
-                "version": item.get("version"),
-            }
-            changes.append({"ref": ref, "values": item.get("values")})
+            if isinstance(item.get("ref"), dict):
+                ref = dict(item["ref"])
+            else:
+                ref = {
+                    "key": item.get("key"),
+                    "version": item.get("version"),
+                }
+                if item.get("stable_version") is not None:
+                    ref["stable_version"] = item.get("stable_version")
+            change: dict[str, Any] = {"ref": ref, "values": item.get("values")}
+            if item.get("base_values") is not None:
+                if not isinstance(item.get("base_values"), dict):
+                    raise APIError(400, "edits[].base_values 必须是字段原值对象")
+                change["base_values"] = item["base_values"]
+            if item.get("force"):
+                change["force"] = True
+            changes.append(change)
+        payload: dict[str, Any] = {"changes": changes, "inserts": creates}
+        if args.get("force"):
+            payload["force"] = True
         started = time.perf_counter()
         with self._use_context(ws, db) as (_ctx, manager, mgmt):
             try:
-                res = mgmt.cell_edits(table_name, {"changes": changes, "inserts": creates})
+                res = mgmt.cell_edits(table_name, payload)
                 self._audit(manager, category="data", operation="批量编辑单元格", status="success",
                             table=table_name, duration_ms=(time.perf_counter() - started) * 1000,
                             tool_name="rtdb_edit_cells", result=res)
@@ -1118,10 +1198,13 @@ class RTDBMCPToolset:
         records = args.get("records")
         if not isinstance(records, list) or not records:
             raise APIError(400, "records 必须是非空引用数组（含 key 与 version）")
+        payload: dict[str, Any] = {"records": records}
+        if args.get("force"):
+            payload["force"] = True
         started = time.perf_counter()
         with self._use_context(ws, db) as (_ctx, manager, _mgmt):
             try:
-                res = manager.delete_rows(table_name, {"records": records})
+                res = manager.delete_rows(table_name, payload)
                 self._audit(manager, category="data", operation="删除数据", status="success",
                             table=table_name, duration_ms=(time.perf_counter() - started) * 1000,
                             tool_name="rtdb_delete_rows", result=res)
@@ -1253,3 +1336,120 @@ class RTDBMCPToolset:
                 "audit_delivery": delivery.status() if delivery else {"pending_databases": [], "error": None},
                 "recent_tasks": tasks[:10],
             }
+
+    def _t_list_runtime_log_files(self, _self, args: dict[str, Any]) -> dict[str, Any]:
+        ws = _optional_str(args, "workspace")
+        date_str = _optional_str(args, "date")
+        filename = _optional_str(args, "filename")
+        with self._use_context(ws) as (_ctx, manager, _mgmt):
+            rlog = manager.runtime_log
+            listing = rlog.list_files(date_str=date_str, name_filter=filename)
+            files = listing.get("files") or []
+            total_bytes = sum(int(f.get("size") or 0) for f in rlog.list_files().get("files") or [])
+            matched_bytes = sum(int(f.get("size") or 0) for f in files)
+            return {
+                **listing,
+                "matched_files": len(files),
+                "total_bytes": total_bytes,
+                "matched_bytes": matched_bytes,
+            }
+
+    def _t_query_runtime_logs(self, _self, args: dict[str, Any]) -> dict[str, Any]:
+        ws = _optional_str(args, "workspace")
+        date_str = _optional_str(args, "date")
+        filename = _optional_str(args, "filename")
+        keyword = _optional_str(args, "keyword")
+        level = _optional_str(args, "level")
+        log_type = _optional_str(args, "log_type")
+        limit = _optional_int(args, "limit", 200, minimum=1, maximum=2000)
+        order = _optional_str(args, "order", "desc").lower()
+        if order not in ("desc", "asc"):
+            raise APIError(400, "order 仅支持 desc 或 asc")
+        if filename and ("/" in filename or "\\" in filename or ".." in filename):
+            raise APIError(400, "无效的日志文件名")
+        with self._use_context(ws) as (_ctx, manager, _mgmt):
+            rlog = manager.runtime_log
+            # 精确 .log 文件名走 file_name，否则按名称子串过滤匹配最新文件
+            file_name_arg = filename if filename.lower().endswith(".log") else ""
+            name_filter_arg = "" if file_name_arg else filename
+            try:
+                return rlog.read_logs(
+                    file_name=file_name_arg,
+                    date_str=date_str,
+                    name_filter=name_filter_arg,
+                    level=level,
+                    log_type=log_type,
+                    keyword=keyword,
+                    limit=limit,
+                    order=order,
+                )
+            except ValueError as err:
+                raise APIError(400, str(err)) from err
+            except FileNotFoundError as err:
+                raise APIError(404, str(err)) from err
+
+    def _t_get_runtime_log_policy(self, _self, args: dict[str, Any]) -> dict[str, Any]:
+        ws = _optional_str(args, "workspace")
+        with self._use_context(ws) as (_ctx, manager, _mgmt):
+            rlog = manager.runtime_log
+            cfg = rlog.get_config()
+            listing = rlog.list_files()
+            files = listing.get("files") or []
+            return {
+                **cfg,
+                "min_retention_days": MIN_RETENTION_DAYS,
+                "max_retention_days": MAX_RETENTION_DAYS,
+                "file_count": len(files),
+                "total_bytes": sum(int(f.get("size") or 0) for f in files),
+                "dates": listing.get("dates") or [],
+            }
+
+    def _t_set_runtime_log_retention(self, _self, args: dict[str, Any]) -> dict[str, Any]:
+        ws = _optional_str(args, "workspace")
+        days = _optional_int(
+            args,
+            "retention_days",
+            DEFAULT_RETENTION_DAYS,
+            minimum=MIN_RETENTION_DAYS,
+            maximum=MAX_RETENTION_DAYS,
+        )
+        started = time.perf_counter()
+        with self._use_context(ws) as (_ctx, manager, _mgmt):
+            rlog = manager.runtime_log
+            try:
+                updated = rlog.set_retention_days(days)
+                cleanup = rlog.cleanup_expired(force=True)
+                listing = rlog.list_files()
+                files = listing.get("files") or []
+                res = {
+                    "ok": True,
+                    **updated,
+                    "cleanup": cleanup,
+                    "file_count": len(files),
+                    "total_bytes": sum(int(f.get("size") or 0) for f in files),
+                }
+                self._audit(
+                    manager,
+                    category="system",
+                    operation="设置运行日志保留策略",
+                    status="success",
+                    table=None,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    tool_name="rtdb_set_runtime_log_retention",
+                    result={"retention_days": days, "removed_files": cleanup.get("removed_files", 0)},
+                )
+                return res
+            except ValueError as err:
+                raise APIError(400, str(err)) from err
+            except Exception as err:
+                self._audit(
+                    manager,
+                    category="system",
+                    operation="设置运行日志保留策略",
+                    status="failure",
+                    table=None,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    tool_name="rtdb_set_runtime_log_retention",
+                    error=err,
+                )
+                raise

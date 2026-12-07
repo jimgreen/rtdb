@@ -1,4 +1,4 @@
-"""RTDB MCP 服务全量测试：覆盖 Streamable HTTP (/mcp, /api/mcp)、stdio、25 个工具与只读安全模式。"""
+"""RTDB MCP 服务全量测试：覆盖 Streamable HTTP (/mcp, /api/mcp)、stdio、29 个工具与只读安全模式。"""
 from __future__ import annotations
 
 import io
@@ -52,7 +52,7 @@ class RTDBMCPServerTests(unittest.TestCase):
                         self.assertEqual(resp.status, 200)
                         info = json.loads(resp.read().decode("utf-8"))
                         self.assertEqual(info["protocol"], "mcp-streamable-http")
-                        self.assertEqual(info["tools_count"], 25)
+                        self.assertEqual(info["tools_count"], 29)
                         self.assertEqual(info["tool_prefix"], "rtdb_")
                         self.assertIn("rtdb_clear_table", info["high_risk_tools"])
                         self.assertIn("rtdb_delete_empty_table", info["high_risk_tools"])
@@ -82,14 +82,14 @@ class RTDBMCPServerTests(unittest.TestCase):
                 self.assertEqual(status_ping, 200)
                 self.assertEqual(ping_resp["result"], {})
 
-                # 3) tools/list 校验全部 25 个工具前缀、风险标注与高危标记
+                # 3) tools/list 校验全部 29 个工具前缀、风险标注与高危标记
                 _, list_resp, _ = _post_mcp(
                     f"{base}/mcp",
                     {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
                     session_id=sid,
                 )
                 tools = list_resp["result"]["tools"]
-                self.assertEqual(len(tools), 25)
+                self.assertEqual(len(tools), 29)
                 by_name = {t["name"]: t for t in tools}
                 for name, t in by_name.items():
                     self.assertTrue(name.startswith("rtdb_"), name)
@@ -320,7 +320,7 @@ class RTDBMCPServerTests(unittest.TestCase):
                 _, body = rest.split(b"\r\n\r\n", 1)
                 parsed2 = json.loads(body.decode("utf-8"))
                 self.assertEqual(parsed2["id"], 2)
-                self.assertEqual(len(parsed2["result"]["tools"]), 25)
+                self.assertEqual(len(parsed2["result"]["tools"]), 29)
             finally:
                 close_all()
 
@@ -404,6 +404,199 @@ class RTDBMCPServerTests(unittest.TestCase):
                     })["content"][0]["text"])
                     self.assertEqual(len(res_sql["rows"]), 5)
                     self.assertEqual(res_sql["rows"][0]["id"], 10)
+            finally:
+                close_all()
+
+    def test_runtime_log_mcp_tools(self) -> None:
+        from datetime import datetime
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-rlog-") as tmp:
+            root = Path(tmp)
+            mcp, close_all = create_standalone_mcp_server(workspace_dir=root, readonly=False)
+            try:
+                rlog = mcp.toolset.workspaces.default.sqlite_manager.runtime_log
+                rlog.log("INFO", "system", "startup", "RTDB MCP 运行日志测试启动")
+                rlog.log("WARNING", "write", "retry", "高频表写入重试警告")
+                rlog.log("ERROR", "sampler", "timeout", "采集周期超时异常")
+
+                old_file = rlog.log_dir / "rtdb-runtime-20250101.log"
+                old_file.write_text("2025-01-01 00:00:01.000 [ERROR] [system] [old] 过期日志记录\n", encoding="utf-8")
+                old_ts = time.time() - 120 * 86400
+                os.utime(old_file, (old_ts, old_ts))
+
+                today_str = datetime.now().strftime("%Y-%m-%d")
+
+                # 1. 列出运行日志文件（全量 + date + filename 过滤）
+                r_list = mcp.toolset.call_tool("rtdb_list_runtime_log_files", {})
+                self.assertFalse(r_list["isError"], r_list)
+                d_list = json.loads(r_list["content"][0]["text"])
+                self.assertGreaterEqual(d_list["total_files"], 2)
+                self.assertGreater(d_list["total_bytes"], 0)
+                self.assertIn(today_str, d_list["dates"])
+
+                r_filtered = mcp.toolset.call_tool("rtdb_list_runtime_log_files", {"date": today_str, "filename": "rtdb-runtime"})
+                self.assertFalse(r_filtered["isError"], r_filtered)
+                d_filtered = json.loads(r_filtered["content"][0]["text"])
+                self.assertEqual(d_filtered["matched_files"], 1)
+                today_fname = d_filtered["files"][0]["name"]
+
+                # 2. 按日期、文件名、关键字、级别查询日志内容
+                r_err = mcp.toolset.call_tool("rtdb_query_runtime_logs", {
+                    "date": today_str,
+                    "filename": today_fname,
+                    "level": "ERROR",
+                    "keyword": "超时",
+                    "limit": 20,
+                })
+                self.assertFalse(r_err["isError"], r_err)
+                d_err = json.loads(r_err["content"][0]["text"])
+                self.assertEqual(d_err["matched_lines"], 1)
+                self.assertEqual(d_err["items"][0]["level"], "ERROR")
+                self.assertIn("采集周期超时异常", d_err["items"][0]["message"])
+
+                # 路径穿越必须拒绝
+                r_bad = mcp.toolset.call_tool("rtdb_query_runtime_logs", {"filename": "../escape.log"})
+                self.assertTrue(r_bad["isError"])
+
+                # 3. 读取运行日志保留策略
+                r_pol = mcp.toolset.call_tool("rtdb_get_runtime_log_policy", {})
+                self.assertFalse(r_pol["isError"], r_pol)
+                d_pol = json.loads(r_pol["content"][0]["text"])
+                self.assertEqual(d_pol["retention_days"], 90)
+                self.assertEqual(d_pol["default_retention_days"], 90)
+                self.assertGreaterEqual(d_pol["file_count"], 2)
+                self.assertGreater(d_pol["total_bytes"], 0)
+
+                # 4. 设置保留天数并立即清理过期日志
+                r_invalid = mcp.toolset.call_tool("rtdb_set_runtime_log_retention", {"retention_days": 0})
+                self.assertTrue(r_invalid["isError"])
+
+                r_set = mcp.toolset.call_tool("rtdb_set_runtime_log_retention", {"retention_days": 30})
+                self.assertFalse(r_set["isError"], r_set)
+                d_set = json.loads(r_set["content"][0]["text"])
+                self.assertEqual(d_set["retention_days"], 30)
+                self.assertEqual(d_set["cleanup"]["removed_files"], 1)
+                self.assertFalse(old_file.exists())
+
+                r_pol2 = mcp.toolset.call_tool("rtdb_get_runtime_log_policy", {})
+                d_pol2 = json.loads(r_pol2["content"][0]["text"])
+                self.assertEqual(d_pol2["retention_days"], 30)
+            finally:
+                close_all()
+
+            # 只读模式应禁止修改日志保留策略
+            ro_mcp, ro_close = create_standalone_mcp_server(workspace_dir=root, readonly=True)
+            try:
+                blocked = ro_mcp.toolset.call_tool("rtdb_set_runtime_log_retention", {"retention_days": 60})
+                self.assertTrue(blocked["isError"])
+                self.assertIn("只读模式", blocked["content"][0]["text"])
+            finally:
+                ro_close()
+
+    def test_edit_cells_passthrough_base_values_and_force_under_high_freq_refresh(self) -> None:
+        """验证通过 MCP 编辑高频刷新表时，透传 base_values 与 force 不会陷入 409 死循环。"""
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-hfreq-") as tmp:
+            mcp, close_all = create_standalone_mcp_server(workspace_dir=Path(tmp), readonly=False)
+            try:
+                r1 = mcp.toolset.call_tool("rtdb_create_database", {"name": "scada_live"})
+                self.assertFalse(r1["isError"], r1)
+                r2 = mcp.toolset.call_tool("rtdb_create_table", {
+                    "database": "scada_live.db",
+                    "definition": {
+                        "head": {"eng_name": "fes_yc_live", "chn_name": "遥测实时表"},
+                        "columns": [
+                            {"eng_name": "id", "chn_name": "编号", "primary_key": True, "data_type": "int", "disp_type": "整数", "disp_menu": ""},
+                            {"eng_name": "name", "chn_name": "测点名称", "primary_key": False, "data_type": "str", "disp_type": "文本", "disp_menu": ""},
+                            {"eng_name": "value", "chn_name": "实时值", "primary_key": False, "data_type": "double", "disp_type": "浮点数", "disp_menu": ""},
+                            {"eng_name": "refresh_time", "chn_name": "刷新时间", "primary_key": False, "data_type": "int", "disp_type": "整数", "disp_menu": ""},
+                        ],
+                    },
+                })
+                self.assertFalse(r2["isError"], r2)
+                r3 = mcp.toolset.call_tool("rtdb_insert_rows", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "rows": [{"id": 1, "name": "1号母线电压", "value": 220.5, "refresh_time": 1000}],
+                })
+                self.assertFalse(r3["isError"], r3)
+
+                q1 = json.loads(mcp.toolset.call_tool("rtdb_query_rows", {
+                    "database": "scada_live.db", "table": "fes_yc_live",
+                })["content"][0]["text"])
+                stale_ref = q1["records"][0]["ref"]
+
+                # 模拟后台高频采集线程刷新动态列 value 与 refresh_time（行整行 version 变化）
+                r_bg = mcp.toolset.call_tool("rtdb_edit_cells", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "edits": [{
+                        "key": stale_ref["key"],
+                        "version": stale_ref["version"],
+                        "values": {"value": 221.8, "refresh_time": 2000},
+                    }],
+                })
+                self.assertFalse(r_bg["isError"], r_bg)
+
+                # 1) 携带 base_values 编辑未变化的静态列 name：尽管整行 version 已变，也不应报 409
+                r_base_ok = mcp.toolset.call_tool("rtdb_edit_cells", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "edits": [{
+                        "key": stale_ref["key"],
+                        "version": stale_ref["version"],
+                        "values": {"name": "1号母线电压-改名"},
+                        "base_values": {"name": "1号母线电压"},
+                    }],
+                })
+                self.assertFalse(r_base_ok["isError"], r_base_ok)
+
+                # 2) 外部已修改 name 后，再次用旧 base_values 提交必须报 409 冲突
+                r_conflict = mcp.toolset.call_tool("rtdb_edit_cells", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "edits": [{
+                        "key": stale_ref["key"],
+                        "version": stale_ref["version"],
+                        "values": {"name": "并发覆盖尝试"},
+                        "base_values": {"name": "1号母线电压"},
+                    }],
+                })
+                self.assertTrue(r_conflict["isError"])
+                self.assertEqual(json.loads(r_conflict["content"][0]["text"]).get("status"), 409)
+
+                # 3) 单项 force=True 强制保存成功
+                r_item_force = mcp.toolset.call_tool("rtdb_edit_cells", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "edits": [{
+                        "key": stale_ref["key"],
+                        "version": stale_ref["version"],
+                        "values": {"name": "单项强制保存"},
+                        "force": True,
+                    }],
+                })
+                self.assertFalse(r_item_force["isError"], r_item_force)
+
+                # 4) 顶层 force=True 强制保存成功
+                r_top_force = mcp.toolset.call_tool("rtdb_edit_cells", {
+                    "database": "scada_live.db",
+                    "table": "fes_yc_live",
+                    "force": True,
+                    "edits": [{
+                        "key": stale_ref["key"],
+                        "version": stale_ref["version"],
+                        "values": {"name": "顶层强制保存"},
+                    }],
+                })
+                self.assertFalse(r_top_force["isError"], r_top_force)
+
+                q_final = json.loads(mcp.toolset.call_tool("rtdb_query_rows", {
+                    "database": "scada_live.db", "table": "fes_yc_live",
+                })["content"][0]["text"])
+                self.assertEqual(q_final["records"][0]["row"]["name"], "顶层强制保存")
+                self.assertEqual(q_final["records"][0]["row"]["value"], 221.8)
             finally:
                 close_all()
 

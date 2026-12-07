@@ -170,7 +170,7 @@ class AIAssistantHarnessTests(unittest.TestCase):
         status, cfg = _http_json(f"{self.base_url}/api/ai/config")
         self.assertEqual(status, 200)
         self.assertEqual(cfg["model"], "deepseek-chat")
-        self.assertEqual(cfg["tools_count"], 25)
+        self.assertEqual(cfg["tools_count"], 29)
         self.assertNotIn("api_key", cfg)
 
         status, updated = _http_json(f"{self.base_url}/api/ai/config", "PUT", {
