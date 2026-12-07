@@ -28,6 +28,7 @@ from core import FileMappedDatabase, SchemaError, TableDefinition
 from core.file_mapped_db import StorageError
 from web.errors import APIError
 from web.manual_docs import serve_manual_response
+from web.web_daemon import maybe_daemonize
 
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
@@ -580,6 +581,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     import config
     from web.web_tls import add_tls_arguments, resolve_cli_tls
 
+    project_root = Path(__file__).resolve().parent.parent
+    daemonized, cleaned_argv = maybe_daemonize(
+        "rtdb_web",
+        module="web.server",
+        argv=argv,
+        cwd=project_root,
+        log_dir=project_root / "logs",
+    )
+    if daemonized:
+        return 0
+
     parser = argparse.ArgumentParser(description="RTDB table definition and data web service")
     parser.add_argument(
         "--host",
@@ -598,8 +610,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     config.add_workspace_scene_args(parser)
     parser.add_argument("--engine", choices=("file_mapped", "sqlite"), default="sqlite")
     add_tls_arguments(parser)
-    args = parser.parse_args(argv)
-    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parent.parent)
+    args = parser.parse_args(cleaned_argv)
+    tls_paths = resolve_cli_tls(args, project_root=project_root)
     server = create_server(
         args.host,
         args.port,

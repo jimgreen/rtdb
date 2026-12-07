@@ -39,6 +39,7 @@ from .sqlite_service import SQLiteManager, browser_value
 from .management import SQLiteManagement
 from .sample_points import SampleTrendRegistry, read_sample_points
 from .tasks import TaskRegistry
+from .web_daemon import maybe_daemonize
 from .web_tls import add_tls_arguments, resolve_cli_tls, wrap_http_server_tls
 from core import SchemaError
 from core.sqlite_db import SQLiteBusyError
@@ -1058,6 +1059,17 @@ def create_sqlite_server(
 def main(argv=None):
     import config
 
+    project_root = Path(__file__).resolve().parent.parent
+    daemonized, cleaned_argv = maybe_daemonize(
+        'rtdb_sqlite_web',
+        module='web.sqlite_server',
+        argv=argv,
+        cwd=project_root,
+        log_dir=project_root / 'logs',
+    )
+    if daemonized:
+        return 0
+
     parser = argparse.ArgumentParser(description='RTDB SQLite WEB management service')
     parser.add_argument(
         '--host',
@@ -1075,8 +1087,8 @@ def main(argv=None):
     parser.add_argument('--mcp-readonly', action='store_true',
                         help='将内置 Streamable HTTP MCP 端点 (/mcp, /api/mcp) 限制为只读模式')
     add_tls_arguments(parser)
-    args = parser.parse_args(argv)
-    tls_paths = resolve_cli_tls(args, project_root=Path(__file__).resolve().parent.parent)
+    args = parser.parse_args(cleaned_argv)
+    tls_paths = resolve_cli_tls(args, project_root=project_root)
     server = create_sqlite_server(
         args.host,
         args.port,
