@@ -6766,3 +6766,117 @@ body.ai-is-dragging .ai-result-iframe {
   justify-content: flex-end;
   gap: 8px;
 }
+
+
+/* ==================== 全平台统一左栏控制条与双模式（悬浮 float / 内嵌 dock） ==================== */
+#toggle-sidebar.topbar-icon-btn {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+}
+#rtdb-sidebar-mode-bar.ui-sidebar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.25)) 70%, transparent);
+  flex-shrink: 0;
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-mode-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary, #f8fafc) 8%, transparent);
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.76;
+  cursor: pointer;
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-mode-btn svg,
+#rtdb-sidebar-mode-bar .ui-sidebar-hide-btn svg {
+  width: 12px;
+  height: 12px;
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-mode-btn:hover { opacity: 1; }
+#rtdb-sidebar-mode-bar .ui-sidebar-mode-btn.is-active {
+  background: var(--accent, #38bdf8);
+  color: var(--accent-contrast, #04131e);
+  opacity: 1;
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-hide-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.28)) 70%, transparent);
+  background: transparent;
+  color: inherit;
+  opacity: 0.78;
+  cursor: pointer;
+}
+#rtdb-sidebar-mode-bar .ui-sidebar-hide-btn:hover {
+  opacity: 1;
+  border-color: var(--accent, #38bdf8);
+  color: var(--accent, #38bdf8);
+}
+.rtdb-sidebar-edge {
+  display: none;
+  position: fixed;
+  top: 44px;
+  left: 0;
+  bottom: 0;
+  width: 14px;
+  z-index: 47;
+  cursor: pointer;
+}
+html.rtdb-sb-float .rtdb-sidebar-edge { display: block; }
+html.rtdb-sb-float .layout { grid-template-columns: minmax(0, 1fr) !important; }
+html.rtdb-sb-float #sidebar-splitter { display: none !important; }
+html.rtdb-sb-float #table-sidebar {
+  position: fixed !important;
+  top: 44px !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  width: 224px !important;
+  z-index: 48 !important;
+  transform: translateX(calc(-100% - 6px));
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 12px 0 30px rgba(15, 23, 42, 0.32);
+  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), opacity 0.16s ease;
+}
+html.rtdb-sb-float.rtdb-sb-float-open #table-sidebar {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+html.rtdb-sb-float #table-sidebar .sidebar-rail-nav { display: none !important; }
+html.rtdb-sb-float #table-sidebar .sidebar-full { display: flex !important; }
+#table-sidebar,
+#table-list,
+#field-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}

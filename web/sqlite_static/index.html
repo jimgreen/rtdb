@@ -51,6 +51,21 @@
         <button id="rail-expand-btn" type="button" class="ghost rail-icon-btn" title="展开侧边栏" aria-label="展开侧边栏"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
       </div>
       <div class="sidebar-full">
+        <div id="rtdb-sidebar-mode-bar" class="ui-sidebar-bar" role="group" aria-label="左栏模式">
+          <div class="ui-sidebar-mode-seg">
+            <button type="button" class="ui-sidebar-mode-btn" data-rtdb-sb-mode="float" title="悬浮模式">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="10" height="16" rx="2"/><path d="M17 7h4M17 12h4M17 17h4"/></svg>
+              <span data-rtdb-sb-label="float">悬浮</span>
+            </button>
+            <button type="button" class="ui-sidebar-mode-btn is-active" data-rtdb-sb-mode="dock" title="内嵌模式">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+              <span data-rtdb-sb-label="dock">内嵌</span>
+            </button>
+          </div>
+          <button type="button" id="rtdb-sidebar-hide" class="ui-sidebar-hide-btn" title="隐藏左栏" aria-label="隐藏左栏">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          </button>
+        </div>
         <div class="sidebar-toolbar">
           <div class="sidebar-toolbar-row"><span id="table-count" class="muted"></span><button id="new-table" class="small" disabled><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">新建表</span></button></div>
           <div class="sidebar-toolbar-row"><input id="table-filter" type="search" placeholder="搜索表名 (Ctrl+K)" aria-label="搜索表名" title="支持英文或中文表名，Ctrl+K 快速聚焦"><div class="filter-options"><label title="精确匹配表名"><input id="exact-match" type="checkbox" aria-label="精确匹配"><span>精确</span></label><label title="仅显示有记录的表"><input id="nonempty" type="checkbox" aria-label="仅非空表"><span data-i18n="sidebar.nonemptyShort">非空</span></label></div></div>

@@ -6551,7 +6551,121 @@ const sidebarFlyout = {
 sidebarFlyout.init();
 
 syncLayoutToggleButtons();
-if (el("toggle-sidebar")) el("toggle-sidebar").onclick = () => { sidebarFlyout.close(); sidebarLayout.toggle(); syncLayoutToggleButtons(); };
+// 全平台统一左栏双模式（悬浮 float / 内嵌 dock + 顶栏显隐开关）
+(function initRtdbSidebarMode() {
+  const MODE_KEY = "rtdb.sidebar.mode.v1";
+  const bar = el("rtdb-sidebar-mode-bar");
+  const sidebar = el("table-sidebar");
+  const toggleBtn = el("toggle-sidebar");
+  const hideBtn = el("rtdb-sidebar-hide");
+  if (!bar || !sidebar) return;
+
+  const TXT = {
+    "zh-CN": { float: "悬浮", dock: "内嵌", hide: "隐藏左栏", show: "展开左栏" },
+    "en-US": { float: "Float", dock: "Dock", hide: "Hide sidebar", show: "Show sidebar" },
+    "ru-RU": { float: "Поверх", dock: "Встр.", hide: "Скрыть панель", show: "Показать панель" },
+  };
+  const getTxt = () => TXT[document.documentElement.lang] || TXT["zh-CN"];
+  let mode = "dock";
+  try {
+    const saved = localStorage.getItem(MODE_KEY);
+    if (saved === "float" || saved === "dock") mode = saved;
+  } catch { /* ignore */ }
+  let floatOpen = false;
+  let hideTimer = null;
+
+  const edge = document.createElement("div");
+  edge.className = "rtdb-sidebar-edge";
+  edge.setAttribute("aria-hidden", "true");
+  document.body.appendChild(edge);
+
+  const syncModeUi = () => {
+    const txt = getTxt();
+    const fl = bar.querySelector('[data-rtdb-sb-label="float"]');
+    const dl = bar.querySelector('[data-rtdb-sb-label="dock"]');
+    if (fl) fl.textContent = txt.float;
+    if (dl) dl.textContent = txt.dock;
+    if (hideBtn) { hideBtn.title = txt.hide; hideBtn.setAttribute("aria-label", txt.hide); }
+    document.documentElement.dataset.rtdbSidebarMode = mode;
+    document.documentElement.classList.toggle("rtdb-sb-float", mode === "float");
+    document.documentElement.classList.toggle("rtdb-sb-float-open", mode === "float" && floatOpen);
+    bar.querySelectorAll("[data-rtdb-sb-mode]").forEach((b) => {
+      const act = b.dataset.rtdbSbMode === mode;
+      b.classList.toggle("is-active", act);
+      b.setAttribute("aria-pressed", String(act));
+    });
+    const visible = mode === "float" ? floatOpen : !document.documentElement.classList.contains("sidebar-collapsed");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("is-active", visible);
+      toggleBtn.title = visible ? txt.hide : txt.show;
+      toggleBtn.setAttribute("aria-pressed", String(visible));
+    }
+  };
+
+  const openFloat = () => {
+    if (mode !== "float") return;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    floatOpen = true;
+    document.documentElement.classList.remove("sidebar-collapsed");
+    syncModeUi();
+  };
+  const closeFloat = () => {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    floatOpen = false;
+    syncModeUi();
+  };
+  const scheduleFloatClose = () => {
+    if (mode !== "float") return;
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (sidebar.matches(":hover") || edge.matches(":hover")) return;
+      closeFloat();
+    }, 180);
+  };
+
+  bar.addEventListener("click", (ev) => {
+    const mBtn = ev.target.closest("[data-rtdb-sb-mode]");
+    if (mBtn) {
+      mode = mBtn.dataset.rtdbSbMode === "float" ? "float" : "dock";
+      try { localStorage.setItem(MODE_KEY, mode); } catch { /* ignore */ }
+      if (mode === "dock") {
+        floatOpen = false;
+        sidebarLayout.expand();
+      } else {
+        floatOpen = true;
+        document.documentElement.classList.remove("sidebar-collapsed");
+      }
+      syncModeUi();
+      window.dispatchEvent(new Event("resize"));
+      return;
+    }
+    if (ev.target.closest("#rtdb-sidebar-hide")) {
+      if (mode === "float") closeFloat();
+      else { sidebarFlyout.close(); sidebarLayout.collapse(); syncLayoutToggleButtons(); syncModeUi(); }
+    }
+  });
+
+  if (toggleBtn) {
+    toggleBtn.onclick = () => {
+      sidebarFlyout.close();
+      if (mode === "float") {
+        if (floatOpen) closeFloat(); else openFloat();
+      } else {
+        sidebarLayout.toggle();
+        syncLayoutToggleButtons();
+        syncModeUi();
+      }
+    };
+  }
+
+  edge.addEventListener("mouseenter", () => { if (mode === "float") openFloat(); });
+  edge.addEventListener("click", () => { if (mode === "float") openFloat(); });
+  sidebar.addEventListener("mouseenter", () => { if (mode === "float") openFloat(); });
+  sidebar.addEventListener("mouseleave", scheduleFloatClose);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && mode === "float" && floatOpen) closeFloat(); });
+  i18n.onChange(syncModeUi);
+  syncModeUi();
+})();
 if (el("toggle-bottom")) el("toggle-bottom").onclick = () => {
   chartLayout.toggle();
   syncLayoutToggleButtons();
