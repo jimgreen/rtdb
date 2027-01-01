@@ -600,6 +600,108 @@ class RTDBMCPServerTests(unittest.TestCase):
             finally:
                 close_all()
 
+    def test_mcp_2026_07_28_discover_and_stateless_calls(self) -> None:
+        """验证 RTDB MCP 2026-07-28 无状态单次 POST、server/discover 与协议头/_meta 校验。"""
+        import urllib.error
+
+        with tempfile.TemporaryDirectory(prefix="rtdb-mcp-2026-") as tmp:
+            server = create_sqlite_server("127.0.0.1", 0, workspace_dir=Path(tmp))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            host, port = server.server_address
+            base = f"http://{host}:{port}"
+            try:
+                def raw_post(path: str, payload: dict, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], dict]:
+                    hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
+                    if headers:
+                        hdrs.update(headers)
+                    req = urllib.request.Request(
+                        base + path,
+                        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as err:
+                        try:
+                            return err.code, {k.lower(): v for k, v in err.headers.items()}, json.loads(err.read().decode("utf-8"))
+                        finally:
+                            err.close()
+
+                # 1. GET /mcp 宣告最新协议版本 2026-07-28
+                with urllib.request.urlopen(f"{base}/mcp", timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("MCP-Protocol-Version"), "2026-07-28")
+                    info = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(info["supported_versions"][0], "2026-07-28")
+
+                # 2. 无需 initialize / Mcp-Session-Id，单次 POST 调用 server/discover
+                meta_2026 = {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {"name": "rtdb-modern-test", "version": "1.0"},
+                }
+                st, hdrs, disc = raw_post(
+                    "/mcp",
+                    {"jsonrpc": "2.0", "id": 101, "method": "server/discover", "params": {"_meta": meta_2026}},
+                    {"MCP-Protocol-Version": "2026-07-28"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(hdrs.get("mcp-protocol-version"), "2026-07-28")
+                self.assertNotIn("mcp-session-id", hdrs)
+                self.assertEqual(disc["result"]["supportedVersions"][0], "2026-07-28")
+                self.assertEqual(disc["result"]["resultType"], "complete")
+                self.assertEqual(disc["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "rtdb-mcp-server")
+
+                # 3. 无需会话直接调用 tools/list 与 tools/call
+                st, hdrs, tl = raw_post(
+                    "/api/mcp",
+                    {"jsonrpc": "2.0", "id": 102, "method": "tools/list", "params": {"_meta": meta_2026}},
+                    {"MCP-Protocol-Version": "2026-07-28"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(hdrs.get("mcp-protocol-version"), "2026-07-28")
+                self.assertEqual(len(tl["result"]["tools"]), 29)
+                self.assertEqual(tl["result"]["resultType"], "complete")
+
+                st, hdrs, tc = raw_post(
+                    "/mcp",
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 103,
+                        "method": "tools/call",
+                        "params": {"name": "rtdb_list_workspaces", "arguments": {}, "_meta": meta_2026},
+                    },
+                    {"MCP-Protocol-Version": "2026-07-28"},
+                )
+                self.assertEqual(st, 200)
+                self.assertFalse(tc["result"]["isError"])
+                self.assertEqual(tc["result"]["resultType"], "complete")
+
+                # 4. Header 与 _meta 不一致 -> HTTP 400 + -32020
+                st_mm, _, mm = raw_post(
+                    "/mcp",
+                    {"jsonrpc": "2.0", "id": 104, "method": "ping", "params": {"_meta": meta_2026}},
+                    {"MCP-Protocol-Version": "2025-03-26"},
+                )
+                self.assertEqual(st_mm, 400)
+                self.assertEqual(mm["error"]["code"], -32020)
+
+                # 5. 不支持的协议版本 -> HTTP 400 + -32022
+                st_us, _, us = raw_post(
+                    "/mcp",
+                    {"jsonrpc": "2.0", "id": 105, "method": "ping", "params": {}},
+                    {"MCP-Protocol-Version": "2099-01-01"},
+                )
+                self.assertEqual(st_us, 400)
+                self.assertEqual(us["error"]["code"], -32022)
+                self.assertIn("2026-07-28", us["error"]["data"]["supported"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

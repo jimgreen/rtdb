@@ -430,7 +430,8 @@ class SQLiteRequestHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match, Mcp-Session-Id, X-AI-Client-Id')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, If-Match, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, X-AI-Client-Id')
+        self.send_header('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version')
         self.end_headers()
 
     def do_GET(self):
