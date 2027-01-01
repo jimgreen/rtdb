@@ -1505,28 +1505,69 @@ class SQLiteManager:
                 paths = [target_db, *(self.data_dir / (database_name + suffix) for suffix in _DATABASE_SIDE_FILES)]
                 if sync_external_definition:
                     paths.extend([target_json, target_python])
+                # 先尝试在线一致性快照备份旧库，防止 Windows 下目标库正被外部只读占用导致 os.replace 失败
+                backup_snapshot = backup / (target_db.name + '.snapshot')
+                if target_db.exists():
+                    try:
+                        with closing(sqlite3.connect(target_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)) as bsrc:
+                            bsrc.execute('PRAGMA busy_timeout=10000')
+                            with closing(sqlite3.connect(str(backup_snapshot), timeout=10.0)) as bdst:
+                                bsrc.backup(bdst, pages=128, sleep=0.05)
+                    except Exception:
+                        backup_snapshot.unlink(missing_ok=True)
                 moved = []
+                used_online_backup = False
                 try:
-                    for path in paths:
-                        if path.exists():
-                            backup_path = backup / path.name
-                            os.replace(path, backup_path)
-                            moved.append((path, backup_path))
-                    os.replace(stage_db, target_db)
-                    for suffix in _DATABASE_SIDE_FILES:
-                        source = stage / (database_name + suffix)
-                        if source.exists():
-                            os.replace(source, self.data_dir / source.name)
+                    try:
+                        for path in paths:
+                            if path.exists():
+                                backup_path = backup / path.name
+                                os.replace(path, backup_path)
+                                moved.append((path, backup_path))
+                        os.replace(stage_db, target_db)
+                        for suffix in _DATABASE_SIDE_FILES:
+                            source = stage / (database_name + suffix)
+                            if source.exists():
+                                os.replace(source, self.data_dir / source.name)
+                    except OSError as exc:
+                        if not (isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) in {5, 32, 33}):
+                            raise
+                        # 恢复已移动文件，再走 SQLite 在线事务热替换
+                        for path, backup_path in reversed(moved):
+                            if backup_path.exists():
+                                os.replace(backup_path, path)
+                        moved.clear()
+                        with closing(sqlite3.connect(stage_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)) as src_c:
+                            src_c.execute('PRAGMA busy_timeout=10000')
+                            with closing(sqlite3.connect(str(target_db), timeout=10.0, isolation_level=None)) as dst_c:
+                                dst_c.execute('PRAGMA busy_timeout=10000')
+                                dst_c.execute('BEGIN IMMEDIATE')
+                                dst_c.execute('ROLLBACK')
+                                src_c.backup(dst_c, pages=128, sleep=0.05)
+                                try:
+                                    dst_c.execute('PRAGMA wal_checkpoint(PASSIVE)')
+                                except sqlite3.Error:
+                                    pass
+                        used_online_backup = True
                     if sync_external_definition:
                         atomic_json(target_json, output_document)
                         atomic_text(target_python, python_definition(output_document))
                 except BaseException:
-                    for path in paths:
-                        if path.exists() and path not in {item[0] for item in moved}:
-                            path.unlink(missing_ok=True)
-                    for path, backup_path in reversed(moved):
-                        if backup_path.exists():
-                            os.replace(backup_path, path)
+                    if used_online_backup and backup_snapshot.is_file():
+                        try:
+                            with closing(sqlite3.connect(backup_snapshot.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)) as rsrc:
+                                with closing(sqlite3.connect(str(target_db), timeout=10.0, isolation_level=None)) as rdst:
+                                    rdst.execute('PRAGMA busy_timeout=10000')
+                                    rsrc.backup(rdst, pages=128, sleep=0.05)
+                        except Exception:
+                            pass
+                    else:
+                        for path in paths:
+                            if path.exists() and path not in {item[0] for item in moved}:
+                                path.unlink(missing_ok=True)
+                        for path, backup_path in reversed(moved):
+                            if backup_path.exists():
+                                os.replace(backup_path, path)
                     raise
                 finally:
                     shutil.rmtree(backup, ignore_errors=True)
@@ -2486,9 +2527,21 @@ class SQLiteManager:
 
             # Removing one table from a shared file keeps all sibling tables and
             # rewrites the shared JSON/Python document atomically.
-            for bundle_file in _sqlite_bundle(source.parent, source.stem):
-                if bundle_file.exists():
-                    shutil.copy2(bundle_file, archive / bundle_file.name)
+            # 优先使用 SQLite 在线快照备份，确保活跃 WAL 事务完整归档
+            snapshot_ok = False
+            if source.is_file():
+                try:
+                    with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)) as bsrc:
+                        bsrc.execute('PRAGMA busy_timeout=10000')
+                        with closing(sqlite3.connect(str(archive / source.name), timeout=10.0)) as bdst:
+                            bsrc.backup(bdst, pages=128, sleep=0.05)
+                    snapshot_ok = True
+                except Exception:
+                    pass
+            if not snapshot_ok:
+                for bundle_file in _sqlite_bundle(source.parent, source.stem):
+                    if bundle_file.exists():
+                        shutil.copy2(bundle_file, archive / bundle_file.name)
             remaining = [table.to_mapping() for table in parsed_document.tables if table.eng_name != name]
             new_document = copy.deepcopy(raw_document)
             new_document['tables'] = remaining

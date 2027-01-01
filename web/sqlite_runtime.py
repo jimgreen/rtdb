@@ -101,7 +101,22 @@ class QueryVersions:
             while len(self.anchors)>512:self.anchors.popitem(last=False)
             return token
 
+    def _evict_idle_observers(self, *, keep: str | None = None, idle_ttl: float = 15.0) -> None:
+        """回收空闲超时的只读观察器句柄，避免 Windows 下长期阻塞外部进程替换 .db 文件。"""
+        now = time.monotonic()
+        for name in list(self.observers):
+            if name == keep:
+                continue
+            item = self.observers.get(name)
+            if item is not None and (now - float(item.get('last_used', 0.0))) >= idle_ttl:
+                self.observers.pop(name, None)
+                try:
+                    item['connection'].close()
+                except Exception:
+                    pass
+
     def _observe(self, filename):
+        self._evict_idle_observers(keep=filename)
         path=self.directory / filename
         try:
             stat=path.stat()
@@ -113,10 +128,24 @@ class QueryVersions:
         if entry and entry['identity'] != identity:
             entry['connection'].close(); del self.observers[filename]; entry=None
         if entry is None:
-            connection=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,check_same_thread=False,isolation_level=None)
+            connection=sqlite3.connect(
+                path.resolve().as_uri()+'?mode=ro',
+                uri=True,
+                timeout=10.0,
+                check_same_thread=False,
+                isolation_level=None,
+            )
+            connection.execute('PRAGMA busy_timeout=10000')
             self.generation += 1
-            entry={'connection':connection,'identity':identity,'queries':OrderedDict(),'generation':self.generation}
+            entry={
+                'connection':connection,
+                'identity':identity,
+                'queries':OrderedDict(),
+                'generation':self.generation,
+                'last_used':time.monotonic(),
+            }
             self.observers[filename]=entry
+        entry['last_used']=time.monotonic()
         self.observers.move_to_end(filename)
         while len(self.observers)>16:
             _, old=self.observers.popitem(last=False); old['connection'].close()

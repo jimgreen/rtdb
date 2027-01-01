@@ -308,6 +308,11 @@ class DefinitionImporter:
         source_db = group_data / (database_name + '.db')
         if not source_db.is_file():
             raise APIError(500, '多表 SQLite 文件未生成')
+        # 切换为独立 DELETE 模式再移动，避免携带脏 WAL 文件或与旧目标 WAL 混配
+        with closing(sqlite3.connect(str(source_db), timeout=10.0)) as clean_conn:
+            clean_conn.execute('PRAGMA busy_timeout=10000')
+            clean_conn.execute('PRAGMA journal_mode=DELETE')
+            clean_conn.commit()
         target_db.parent.mkdir(parents=True, exist_ok=True)
         target_json.parent.mkdir(parents=True, exist_ok=True)
         # 发布前先写恢复日志，保证 SQLite 替换后若导出中断可由 _recover() 补全。
@@ -316,7 +321,38 @@ class DefinitionImporter:
             dict(kind='definition-import', database_path=str(target_db), schema_path=str(target_json)),
         )
         try:
-            os.replace(source_db, target_db)
+            sidecar_locked = False
+            for suffix in ('-wal', '-shm'):
+                sidecar = Path(str(target_db) + suffix)
+                if sidecar.exists():
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError as exc:
+                        if isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) in {5, 32, 33}:
+                            sidecar_locked = True
+                        else:
+                            raise
+            replaced = False
+            if not sidecar_locked:
+                try:
+                    os.replace(source_db, target_db)
+                    replaced = True
+                except OSError as exc:
+                    if not (isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) in {5, 32, 33}):
+                        raise
+            if not replaced:
+                # Windows 下目标库若仍被其他进程持句柄，自动降级为 SQLite 在线事务热替换
+                with closing(sqlite3.connect(source_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)) as src_conn:
+                    src_conn.execute('PRAGMA busy_timeout=10000')
+                    with closing(sqlite3.connect(str(target_db), timeout=10.0, isolation_level=None)) as dst_conn:
+                        dst_conn.execute('PRAGMA busy_timeout=10000')
+                        dst_conn.execute('BEGIN IMMEDIATE')
+                        dst_conn.execute('ROLLBACK')
+                        src_conn.backup(dst_conn, pages=128, sleep=0.05)
+                        try:
+                            dst_conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
+                        except sqlite3.Error:
+                            pass
         except BaseException:
             self.manager._journal.unlink(missing_ok=True)
             raise
