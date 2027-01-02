@@ -7679,12 +7679,36 @@ run(async () => {
 .ql-prefs-sw i:last-child{margin-left:-3px}
 .ql-prefs-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .ql-prefs-foot{margin-top:7px;padding-top:7px;border-top:1px solid var(--border-color,rgba(148,163,184,0.2));display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+html[data-ql-embedded="1"] .ql-prefs-mount,
+html[data-ql-embedded="1"] #portal-ai-btn,
+html[data-ql-embedded="1"] #open-ai-assistant,
+html[data-ql-embedded="1"] .pas-ai-trigger-btn,
+html[data-ql-embedded="1"] .pas-ai-fab,
+html[data-ql-embedded="1"] #topbarAiAssistantBtn,
+html[data-ql-embedded="1"] #aiAssistantBtn,
+html[data-ql-embedded="1"] #aiFabBtn,
+html[data-ql-embedded="1"] #btn-ai-assist,
+html[data-ql-embedded="1"] #ai-assistant-fab,
+html[data-ql-embedded="1"] #aiFabWrap,
+html[data-ql-embedded="1"] #topbar-ai-assistant,
+html[data-ql-embedded="1"] .polar-ai-trigger,
+html[data-ql-embedded="1"] .polar-ai-fab,
+html[data-ql-embedded="1"] #polarAiFab{display:none !important}
 `;
     document.head.appendChild(style);
   }
 
+  function detectEmbedded() {
+    let embedded = false;
+    try { embedded = window.self !== window.top; } catch (_) { embedded = true; }
+    if (embedded) document.documentElement.dataset.qlEmbedded = "1";
+    else delete document.documentElement.dataset.qlEmbedded;
+    return embedded;
+  }
+
   function mount(opts) {
     ensureStyle();
+    detectEmbedded();
     const mountEl = typeof opts.mountEl === "string" ? document.querySelector(opts.mountEl) : opts.mountEl;
     if (!mountEl) return null;
 
