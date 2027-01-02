@@ -321,6 +321,7 @@ const themePicker = {
   }
 };
 function applyTheme(theme, persist = true) {
+  window.__rtdbApplyTheme = applyTheme;
   const mode = normalizeTheme(theme);
   document.documentElement.dataset.theme = mode;
   const select = el("theme-select");
@@ -7578,3 +7579,307 @@ run(async () => {
     rememberWorkspaceSelection(parameters.has("database") ? null : undefined);
   }
 });
+
+/* === QINLING_UNIFIED_PREFS_START === */
+/* 全平台统一「语言 + 界面风格」偏好切换控件（14 套标准主题 + 中/英/俄三语 + 跨 iframe 联动） */
+(function (global) {
+  "use strict";
+
+  const THEMES = [
+    // 浅色 6 套
+    { id: "minimalist-light", group: "light", bg: "#F8FAFC", accent: "#2563EB", zh: "极简明亮", en: "Light", ru: "Светлая" },
+    { id: "arctic-frost",     group: "light", bg: "#F0F9FF", accent: "#0284C7", zh: "极地冰霜", en: "Arctic", ru: "Арктика" },
+    { id: "warm-paper",       group: "light", bg: "#FAF8F5", accent: "#B45309", zh: "暖纸阅读", en: "Warm", ru: "Тёплая" },
+    { id: "slate-daylight",   group: "light", bg: "#F1F5F9", accent: "#4F46E5", zh: "岩灰日光", en: "Daylight", ru: "Дневная" },
+    { id: "bento-grid",       group: "light", bg: "#F5F5F7", accent: "#0071E3", zh: "便当网格", en: "Bento", ru: "Бенто" },
+    { id: "editorial",        group: "light", bg: "#FDFBF7", accent: "#1C1917", zh: "编辑杂志", en: "Editorial", ru: "Журнал" },
+    // 暗色 8 套
+    { id: "precision-dark",   group: "dark",  bg: "#0B0F19", accent: "#38BDF8", zh: "精密暗黑", en: "Dark", ru: "Тёмная" },
+    { id: "ocean-slate",      group: "dark",  bg: "#0C1929", accent: "#22D3EE", zh: "深海蓝灰", en: "Ocean", ru: "Океан" },
+    { id: "nord-dark",        group: "dark",  bg: "#242933", accent: "#88C0D0", zh: "北欧霜夜", en: "Nord", ru: "Норд" },
+    { id: "industrial-amber", group: "dark",  bg: "#141210", accent: "#F59E0B", zh: "工业琥珀", en: "Amber", ru: "Янтарь" },
+    { id: "glassmorphism",    group: "dark",  bg: "#0F172A", accent: "#60A5FA", zh: "极光毛玻璃", en: "Glass", ru: "Стекло" },
+    { id: "sci-fi-cyan",      group: "dark",  bg: "#071022", accent: "#67E8F9", zh: "星际青岚", en: "Sci-Fi Cyan", ru: "Неон-циан" },
+    { id: "sci-fi-purple",    group: "dark",  bg: "#090614", accent: "#C084FC", zh: "幻紫星云", en: "Sci-Fi Purple", ru: "Неон-пурпур" },
+    { id: "sci-fi-matrix",    group: "dark",  bg: "#06120B", accent: "#34D399", zh: "矩阵翠绿", en: "Matrix", ru: "Матрица" },
+  ];
+
+  const THEME_MAP = Object.fromEntries(THEMES.map((t) => [t.id, t]));
+  const THEME_ALIASES = {
+    "ethereal-scifi": "sci-fi-cyan",
+    "ethereal-aurora": "sci-fi-cyan",
+    "celestial-aurora": "sci-fi-cyan",
+    "celestial-mist": "arctic-frost",
+    "sci-fi": "sci-fi-cyan",
+    "neo-brutalism": "minimalist-light",
+    "nordic-frost": "arctic-frost",
+    "blueprint-light": "slate-daylight",
+    "obsidian-amber": "industrial-amber",
+    "nord-slate": "nord-dark",
+    "sci-fi-crimson": "sci-fi-purple",
+    "light": "minimalist-light",
+    "dark": "precision-dark",
+  };
+
+  const LANGS = [
+    { id: "zh-CN", label: "中文", code: "中" },
+    { id: "en-US", label: "EN",   code: "EN" },
+    { id: "ru-RU", label: "RU",   code: "RU" },
+  ];
+
+  const LABELS = {
+    "zh-CN": { title: "语言与界面风格", light: "浅色", dark: "暗色" },
+    "en-US": { title: "Language & Theme", light: "Light", dark: "Dark" },
+    "ru-RU": { title: "Язык и тема", light: "Светлые", dark: "Тёмные" },
+  };
+
+  function normalizeTheme(id, fallback = "precision-dark") {
+    const raw = String(id || "").trim();
+    if (THEME_MAP[raw]) return raw;
+    if (THEME_ALIASES[raw]) return THEME_ALIASES[raw];
+    return THEME_MAP[fallback] ? fallback : "precision-dark";
+  }
+
+  function normalizeLang(lang, fallback = "zh-CN") {
+    const raw = String(lang || "").trim();
+    if (raw === "zh-CN" || raw === "en-US" || raw === "ru-RU") return raw;
+    if (raw.toLowerCase().startsWith("en")) return "en-US";
+    if (raw.toLowerCase().startsWith("ru")) return "ru-RU";
+    if (raw.toLowerCase().startsWith("zh")) return "zh-CN";
+    return fallback;
+  }
+
+  function ensureStyle() {
+    if (document.getElementById("ql-prefs-style")) return;
+    const style = document.createElement("style");
+    style.id = "ql-prefs-style";
+    style.textContent = `
+.ql-prefs-mount{display:inline-flex;align-items:center;position:relative;flex-shrink:0}
+.ql-prefs-btn{display:inline-flex !important;align-items:center !important;gap:5px !important;height:28px !important;min-height:28px !important;padding:0 8px !important;margin:0 !important;border-radius:6px !important;border:1px solid var(--border-color,rgba(148,163,184,0.26)) !important;background:var(--bg-subtle,rgba(148,163,184,0.12)) !important;color:var(--text-primary,inherit) !important;font:600 12px/1 var(--font-ui,var(--font-sans,"Inter","Microsoft YaHei",system-ui,sans-serif)) !important;cursor:pointer !important;white-space:nowrap !important;box-shadow:none !important;transition:border-color 140ms ease,background 140ms ease,color 140ms ease !important}
+.ql-prefs-btn:hover,.ql-prefs-btn[aria-expanded="true"]{border-color:var(--accent,#38BDF8) !important;color:var(--accent,#38BDF8) !important;background:var(--bg-hover,rgba(56,189,248,0.12)) !important}
+.ql-prefs-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;box-shadow:0 0 0 2px rgba(148,163,184,0.22)}
+.ql-prefs-globe{width:14px;height:14px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;opacity:.88}
+.ql-prefs-code{font-size:11.5px;font-weight:600;letter-spacing:.02em;min-width:14px;text-align:center}
+.ql-prefs-caret{width:11px;height:11px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:.65;transition:transform 150ms ease}
+.ql-prefs-btn[aria-expanded="true"] .ql-prefs-caret{transform:rotate(180deg);opacity:1}
+.ql-prefs-pop{position:fixed;z-index:99999;width:276px;max-width:calc(100vw - 16px);padding:8px;border-radius:10px;border:1px solid var(--border-strong,var(--border-color,rgba(148,163,184,0.28)));background:var(--bg-surface-solid,var(--bg-surface,#111827));color:var(--text-primary,#F8FAFC);box-shadow:0 16px 40px rgba(2,6,23,0.42);backdrop-filter:blur(14px);font-family:var(--font-ui,var(--font-sans,"Inter","Microsoft YaHei",system-ui,sans-serif));box-sizing:border-box}
+.ql-prefs-pop[hidden]{display:none !important}
+.ql-prefs-lang{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:3px;border-radius:7px;background:var(--bg-subtle,rgba(148,163,184,0.12));margin-bottom:8px}
+.ql-prefs-lang-btn{height:26px !important;min-height:26px !important;padding:0 4px !important;margin:0 !important;border:0 !important;border-radius:5px !important;background:transparent !important;color:var(--text-secondary,#94A3B8) !important;font:600 12px/1 inherit !important;cursor:pointer !important;box-shadow:none !important;transition:background 120ms ease,color 120ms ease !important}
+.ql-prefs-lang-btn:hover{color:var(--text-primary,#F8FAFC) !important;background:rgba(148,163,184,0.14) !important}
+.ql-prefs-lang-btn.is-active{background:var(--accent,#38BDF8) !important;color:var(--accent-contrast,#0B0F19) !important}
+.ql-prefs-group-lbl{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-tertiary,var(--text-secondary,#94A3B8));padding:4px 2px 4px;line-height:1.2}
+.ql-prefs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.ql-prefs-grid:last-of-type{margin-bottom:0}
+.ql-prefs-item{display:flex !important;align-items:center !important;gap:6px !important;height:28px !important;min-height:28px !important;padding:0 7px !important;margin:0 !important;border-radius:6px !important;border:1px solid var(--border-color,rgba(148,163,184,0.2)) !important;background:var(--bg-subtle,rgba(148,163,184,0.08)) !important;color:var(--text-primary,#F8FAFC) !important;font:500 11.5px/1 inherit !important;text-align:left !important;cursor:pointer !important;overflow:hidden !important;box-shadow:none !important;transition:border-color 120ms ease,background 120ms ease !important}
+.ql-prefs-item:hover{border-color:var(--accent,#38BDF8) !important}
+.ql-prefs-item.is-active{border-color:var(--accent,#38BDF8) !important;background:var(--bg-selected,rgba(56,189,248,0.16)) !important;font-weight:600 !important}
+.ql-prefs-sw{display:inline-flex;align-items:center;flex-shrink:0;gap:1px}
+.ql-prefs-sw i{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid rgba(148,163,184,0.35)}
+.ql-prefs-sw i:last-child{margin-left:-3px}
+.ql-prefs-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.ql-prefs-foot{margin-top:7px;padding-top:7px;border-top:1px solid var(--border-color,rgba(148,163,184,0.2));display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+`;
+    document.head.appendChild(style);
+  }
+
+  function mount(opts) {
+    ensureStyle();
+    const mountEl = typeof opts.mountEl === "string" ? document.querySelector(opts.mountEl) : opts.mountEl;
+    if (!mountEl) return null;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ql-prefs-btn";
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML =
+      '<span class="ql-prefs-dot" aria-hidden="true"></span>' +
+      '<svg class="ql-prefs-globe" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>' +
+      '<span class="ql-prefs-code">中</span>' +
+      '<svg class="ql-prefs-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+    mountEl.innerHTML = "";
+    mountEl.classList.add("ql-prefs-mount");
+    mountEl.appendChild(btn);
+
+    const pop = document.createElement("div");
+    pop.className = "ql-prefs-pop";
+    pop.setAttribute("role", "dialog");
+    pop.hidden = true;
+    document.body.appendChild(pop);
+
+    const getCurLang = () => normalizeLang(opts.getLang ? opts.getLang() : document.documentElement.lang);
+    const getCurTheme = () => normalizeTheme(opts.getTheme ? opts.getTheme() : document.documentElement.getAttribute("data-theme"));
+
+    function themeLabel(t, lang) {
+      if (lang === "en-US") return t.en;
+      if (lang === "ru-RU") return t.ru;
+      return t.zh;
+    }
+
+    function render() {
+      const lang = getCurLang();
+      const theme = getCurTheme();
+      const tMeta = THEME_MAP[theme] || THEMES[0];
+      const lbl = LABELS[lang] || LABELS["zh-CN"];
+      const lObj = LANGS.find((x) => x.id === lang) || LANGS[0];
+
+      btn.title = `${lbl.title} · ${themeLabel(tMeta, lang)} / ${lObj.label}`;
+      btn.querySelector(".ql-prefs-dot").style.background = tMeta.accent;
+      btn.querySelector(".ql-prefs-code").textContent = lObj.code;
+
+      const lightHtml = THEMES.filter((t) => t.group === "light").map((t) =>
+        `<button type="button" class="ql-prefs-item${t.id === theme ? " is-active" : ""}" data-ql-theme="${t.id}" title="${themeLabel(t, lang)}">` +
+        `<span class="ql-prefs-sw"><i style="background:${t.bg}"></i><i style="background:${t.accent}"></i></span>` +
+        `<span class="ql-prefs-name">${themeLabel(t, lang)}</span></button>`
+      ).join("");
+      const darkHtml = THEMES.filter((t) => t.group === "dark").map((t) =>
+        `<button type="button" class="ql-prefs-item${t.id === theme ? " is-active" : ""}" data-ql-theme="${t.id}" title="${themeLabel(t, lang)}">` +
+        `<span class="ql-prefs-sw"><i style="background:${t.bg}"></i><i style="background:${t.accent}"></i></span>` +
+        `<span class="ql-prefs-name">${themeLabel(t, lang)}</span></button>`
+      ).join("");
+
+      const langHtml = LANGS.map((l) =>
+        `<button type="button" class="ql-prefs-lang-btn${l.id === lang ? " is-active" : ""}" data-ql-lang="${l.id}">${l.label}</button>`
+      ).join("");
+
+      const foot = typeof opts.renderFooter === "function" ? opts.renderFooter(lang, theme) : "";
+      pop.innerHTML =
+        `<div class="ql-prefs-lang" role="group" aria-label="Language">${langHtml}</div>` +
+        `<div class="ql-prefs-group-lbl">${lbl.light}</div><div class="ql-prefs-grid">${lightHtml}</div>` +
+        `<div class="ql-prefs-group-lbl">${lbl.dark}</div><div class="ql-prefs-grid">${darkHtml}</div>` +
+        (foot ? `<div class="ql-prefs-foot">${foot}</div>` : "");
+
+      if (typeof opts.onFooterMounted === "function") opts.onFooterMounted(pop, close);
+    }
+
+    function position() {
+      const r = btn.getBoundingClientRect();
+      const popW = 276;
+      let left = r.right - popW;
+      if (left < 8) left = 8;
+      if (left + popW > window.innerWidth - 8) left = Math.max(8, window.innerWidth - popW - 8);
+      let top = r.bottom + 6;
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+      const pr = pop.getBoundingClientRect();
+      if (pr.bottom > window.innerHeight - 8) {
+        top = Math.max(8, r.top - pr.height - 6);
+        pop.style.top = `${Math.round(top)}px`;
+      }
+    }
+
+    function open() {
+      render();
+      pop.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      position();
+    }
+
+    function close() {
+      if (pop.hidden) return;
+      pop.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+    }
+
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (pop.hidden) open();
+      else close();
+    });
+
+    pop.addEventListener("click", (ev) => {
+      const lBtn = ev.target?.closest?.("[data-ql-lang]");
+      if (lBtn) {
+        ev.stopPropagation();
+        const nextLang = lBtn.getAttribute("data-ql-lang");
+        if (opts.setLang) opts.setLang(nextLang, { source: "user" });
+        render();
+        return;
+      }
+      const tBtn = ev.target?.closest?.("[data-ql-theme]");
+      if (tBtn) {
+        ev.stopPropagation();
+        const nextTheme = tBtn.getAttribute("data-ql-theme");
+        if (opts.setTheme) opts.setTheme(nextTheme, { source: "user" });
+        render();
+      }
+    });
+
+    document.addEventListener("click", (ev) => {
+      if (pop.hidden) return;
+      if (!pop.contains(ev.target) && !btn.contains(ev.target)) close();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") close();
+    });
+    window.addEventListener("resize", () => { if (!pop.hidden) position(); });
+
+    if (opts.listenMessage !== false) {
+      window.addEventListener("message", (ev) => {
+        const data = ev?.data;
+        if (!data || data.type !== "qinling:sync-prefs") return;
+        if (data.theme && opts.setTheme) {
+          const nt = normalizeTheme(data.theme, getCurTheme());
+          if (nt !== getCurTheme()) opts.setTheme(nt, { source: "portal" });
+        }
+        if (data.lang && opts.setLang) {
+          const nl = normalizeLang(data.lang, getCurLang());
+          if (nl !== getCurLang()) opts.setLang(nl, { source: "portal" });
+        }
+        render();
+      });
+    }
+
+    render();
+    return { sync: render, open, close, btn, pop };
+  }
+
+  global.QinlingPrefs = { THEMES, THEME_MAP, THEME_ALIASES, LANGS, normalizeTheme, normalizeLang, mount };
+})(window);
+
+(function mountRtdbUnifiedPrefs() {
+  function boot() {
+    if (!window.QinlingPrefs) return;
+    const oldBtn = document.getElementById("theme-picker-btn");
+    const oldMenu = document.getElementById("theme-picker-menu");
+    const wrap = oldBtn?.parentElement || document.querySelector(".theme-picker-wrap") || document.querySelector(".topbar-actions, .topbar-right");
+    if (!wrap || wrap.querySelector(".ql-prefs-mount")) return;
+    if (oldBtn) oldBtn.style.display = "none";
+    if (oldMenu) oldMenu.style.display = "none";
+    const host = document.createElement("div");
+    host.className = "ql-prefs-mount";
+    if (oldBtn) wrap.insertBefore(host, oldBtn);
+    else wrap.appendChild(host);
+    const applyT = (next) => {
+      const nt = window.QinlingPrefs.normalizeTheme(next, "minimalist-light");
+      if (typeof window.__rtdbApplyTheme === "function") {
+        window.__rtdbApplyTheme(nt, true);
+      } else {
+        const sel = document.getElementById("theme-select");
+        if (sel) { sel.value = nt; sel.dispatchEvent(new Event("change", { bubbles: true })); }
+        else { document.documentElement.dataset.theme = nt; try { localStorage.setItem("rtdb.ui.theme", nt); } catch (_) {} }
+      }
+    };
+    const applyL = (next) => {
+      const nl = window.QinlingPrefs.normalizeLang(next, "zh-CN");
+      const sel = document.getElementById("lang-select");
+      if (sel) sel.value = nl;
+      if (window.rtdbI18n?.setLang) window.rtdbI18n.setLang(nl);
+      else if (sel) sel.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const widget = window.QinlingPrefs.mount({
+      mountEl: host,
+      getTheme: () => document.documentElement.getAttribute("data-theme") || localStorage.getItem("rtdb.ui.theme") || "minimalist-light",
+      setTheme: applyT,
+      getLang: () => window.rtdbI18n?.getLang?.() || document.documentElement.lang || "zh-CN",
+      setLang: applyL,
+    });
+    window.rtdbI18n?.onChange?.(() => widget?.sync());
+  }
+  const run = () => { boot(); setTimeout(boot, 150); };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run, { once: true });
+  else run();
+})();
+/* === QINLING_UNIFIED_PREFS_END === */
